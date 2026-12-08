@@ -1,0 +1,127 @@
+# albumcat configuration.
+#
+# Every value here is optional -- the defaults live in src/albumcat/config.py.
+# Anything you set overrides the default; anything you leave out keeps it.
+# Unknown keys are an error (so typos are caught instead of silently ignored).
+#
+# Environment variables override this file:  ALBUMCAT_<SECTION>_<FIELD>
+# e.g. ALBUMCAT_MODEL_DEVICE=cpu, ALBUMCAT_MODEL_THRESHOLD=0.4
+
+[model]
+# Directory holding model.onnx + selected_tags.csv.
+# Run `python tools/download_model.py` to populate it, or point this at a
+# model you downloaded by hand.
+dir = "models/vit"
+
+# "auto" picks DirectML > CUDA > CPU in that order.
+# Force one with "dml", "cuda" or "cpu".
+device = "auto"
+
+# General tags (hair colour, pose, ...) are kept at or above this score.
+threshold = 0.35
+
+# Characters need a higher bar -- WD14 has thousands of character labels and
+# false positives are much more annoying than a missing tag. The upstream
+# README recommends at least 0.5.
+character_threshold = 0.5
+
+# Images per ONNX call. This is a *request* -- the WD14 vit export pins its
+# batch axis to 1, so in practice images are processed one at a time. Measured
+# on an RTX 5060 (DirectML): ~102 ms/image, vs ~627 ms/image on CPU. Only a
+# model re-exported with a dynamic batch axis would use a larger value.
+batch_size = 8
+
+# DirectML shares VRAM with everything else on the GPU (the desktop, games,
+# a browser). 4 GB is a safe ceiling on an 8 GB card.
+gpu_mem_limit_mb = 4096
+
+[publish]
+# How tag names are built. A character called "Hatsune Miku" becomes
+#   角色|Hatsune Miku
+# -- one flat tag name, which is exactly what Aves shows and filters on. In the
+# hierarchical list the server also returns, the same entry is 角色/Hatsune Miku.
+# These roots are what namespaces every tag.
+character_root = "角色"
+series_root = "作品"
+copyright_root = "版权"
+rating_root = "分级"
+
+# Write a 分级/... tag derived from the WD14 rating head.
+rating_enabled = true
+# Minimum score before a rating tag is applied at all.
+rating_threshold = 0.5
+
+# Also emit a 1-5 star rating in the plan result. Nothing on the phone path
+# reads it, so leave this off.
+write_star_rating = false
+
+# The review band. A character scoring between review_low and review_high is
+# plausible but not certain:
+#   score < review_low                  -> dropped
+#   review_low <= score < review_high   -> flagged, published only if
+#                                          publish_review_band is true
+#   score >= review_high                -> published
+review_low = 0.5
+review_high = 0.7
+publish_review_band = false
+
+# Keep the tag list tidy: a picture of a crowd can match dozens of characters
+# and hundreds of general tags. These cap what actually gets written; the
+# highest-scoring entries win.
+max_characters_per_image = 3
+max_general_tags_per_image = 25
+
+# General tags that are never published (exact match on the WD14 tag key).
+# Handy for stripping noise like "commentary" or "watermark".
+general_tag_denylist = []
+
+# The hierarchical list the server returns carries only 角色 / 作品 / 分级 / 版权
+# by default, because twenty-odd booru tags per photo would bury the character
+# tags. General tags still go into the flat list either way, so they stay
+# searchable. Turn this on to put them in the hierarchy too.
+general_tags_in_tree = false
+
+# Important for the phone: also put the prefixed paths ("角色|Hatsune Miku") in
+# the flat list. The app stores that flat list as-is, so with this off it would
+# only have the bare name "Hatsune Miku" and nothing to filter a character by.
+# Leave it on.
+tree_in_subject = true
+
+[plugins]
+# Enable the plugin registry. See src/albumcat/plugins.py for the format.
+enabled = true
+dir = "plugins"
+
+# Plugin ids to skip without deleting them.
+disabled = []
+
+[semantic]
+# Chinese-CLIP: free-form search ("沙滩", "雨天的街道") next to the WD14 tags.
+# WD14 answers "is one of my 9083 labels here?"; CLIP answers "how close is
+# this photo to this phrase?" -- different questions, different models.
+#
+# Models are optional. Without them the tagger works exactly as before and
+# `GET /semantic` reports available = false. Build them with:
+#     python tools/export_chinese_clip_onnx.py
+#
+# The image tower (~90 MB after int8) runs here, once per photo; the text
+# tower is small enough to run on the phone per query, but `/encode_text`
+# serves it here too.
+enabled = true
+dir = "models/chinese-clip"
+image_model = "image_encoder.onnx"
+text_model = "text_encoder.onnx"
+vocab_file = "vocab.txt"
+
+# Same order as the tagger: auto -> DirectML -> CUDA -> CPU.
+device = "auto"
+
+# Must match the export. ViT-B/16 = 224 px, 512-d.
+image_size = 224
+dim = 512
+
+# Wire format for vectors: float16 = 1 KB per photo, float32 = 2 KB.
+dtype = "float16"
+
+max_text_length = 52
+model_id = "chinese-clip-vit-base-patch16"
