@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Note on scope: this MIT license covers the code written for this project
-(`src/`, `tools/`, `plugins/`, `docs/`, `tests/`). The `aves/` directory is a
-fork of Aves and stays under its upstream BSD 3-Clause license -- see
-`aves/LICENSE`.

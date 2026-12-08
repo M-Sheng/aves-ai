@@ -221,6 +221,7 @@ pyproject.toml       能 `pip install -e ".[dml,dev]"`，也带着 pytest 的配
 ## 许可
 
 **MIT** —— 见 [LICENSE](LICENSE)：随便用、随便改、商用也行，保留版权声明就够。
+完整的许可证范围与来源说明见 [NOTICE.md](NOTICE.md)。
 
 有一处范围要注意：`aves/` 是 [Aves](https://github.com/deckerst/aves) 的 fork，沿用上游
 **BSD 3-Clause**（源码在 [aves/](aves/FORK.md)，版权与许可证原文见 `aves/LICENSE`）。用到的其他上游组件：
