@@ -188,7 +188,6 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
 
     private fun createSession(ortEnvironment: OrtEnvironment, modelFile: File): Pair<OrtSession, String> {
         val attempts = buildList {
-            add("XNNPACK")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) add("NNAPI")
             add("CPU")
         }
@@ -222,9 +221,6 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             options.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
             options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             when (backend) {
-                "XNNPACK" -> options.addXnnpack(
-                    mapOf("intra_op_num_threads" to threads.toString()),
-                )
                 "NNAPI" -> {
                     check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                     options.addNnapi()

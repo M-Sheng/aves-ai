@@ -49,9 +49,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   int _total = 0;
   int _tagEditorImageIndex = 0;
   final List<String> _log = [];
-
-  List<AvesEntry> get _images =>
-      widget.entries.where((e) => e.isImage).toList();
+  late final List<AvesEntry> _images;
 
   @override
   void initState() {
@@ -59,6 +57,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     _serverController = TextEditingController(text: settings.aiTaggingServer);
     _tokenController = TextEditingController(text: settings.aiTaggingToken);
     _manualTagsController = TextEditingController();
+    _images = widget.entries.where((e) => e.isImage).toList(growable: false);
     unawaited(_refreshDeviceModel());
   }
 
@@ -80,19 +79,13 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
 
   Future<void> _refreshDeviceModel() async {
     final installed = await OnDeviceWd14Tagger.isInstalled();
-    var loaded = OnDeviceWd14Tagger.isLoaded;
-    if (installed && settings.aiTaggingUseOnDevice && !loaded) {
-      loaded = await OnDeviceWd14Tagger.load();
-    } else if (!settings.aiTaggingUseOnDevice && loaded) {
+    if (!settings.aiTaggingUseOnDevice && OnDeviceWd14Tagger.isLoaded) {
       await OnDeviceWd14Tagger.unload();
-      loaded = false;
     }
     if (!mounted) return;
     setState(() {
       _deviceInstalled = installed;
-      _deviceModelError = installed && !loaded && settings.aiTaggingUseOnDevice
-          ? '模型存在但加载失败'
-          : null;
+      _deviceModelError = null;
     });
   }
 
@@ -398,6 +391,47 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     _say('已删除这张图片的 ${tags.length} 个 App 标签。');
   }
 
+  Future<void> _pickTagEditorEntry() async {
+    final current = _tagEditorImageIndex.clamp(0, _images.length - 1);
+    final selected = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('选择图片'),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 420,
+          child: ListView.builder(
+            itemCount: _images.length,
+            itemExtent: 52,
+            itemBuilder: (context, index) {
+              final entry = _images[index];
+              return ListTile(
+                dense: true,
+                selected: index == current,
+                leading: Text('${index + 1}'),
+                title: Text(
+                  entry.fileNameWithoutExtension ?? '未命名图片',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: () => Navigator.pop(context, index),
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (selected != null && mounted) {
+      setState(() => _tagEditorImageIndex = selected);
+    }
+  }
+
   Widget _buildEntryTagEditor(ThemeData theme) {
     final images = _images;
     if (images.isEmpty) return const SizedBox.shrink();
@@ -430,22 +464,21 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
               style: theme.textTheme.bodySmall,
             ),
             if (images.length > 1)
-              DropdownButton<int>(
-                value: index,
-                isExpanded: true,
-                onChanged: _running
-                    ? null
-                    : (value) =>
-                          setState(() => _tagEditorImageIndex = value ?? 0),
-                items: [
-                  for (var i = 0; i < images.length; i++)
-                    DropdownMenuItem(
-                      value: i,
-                      child: Text(
-                        '${i + 1}. ${images[i].fileNameWithoutExtension ?? '未命名图片'}',
-                        overflow: TextOverflow.ellipsis,
-                      ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${index + 1} / ${images.length} · ${entry.fileNameWithoutExtension ?? '未命名图片'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium,
                     ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _running ? null : _pickTagEditorEntry,
+                    icon: const Icon(Icons.list),
+                    label: const Text('选择图片'),
+                  ),
                 ],
               )
             else
