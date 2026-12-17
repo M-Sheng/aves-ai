@@ -166,9 +166,62 @@ class OnDeviceWd14Tagger {
     return result;
   }
 
-  /// Tags entries sequentially while one JPEG decode can overlap the current
-  /// ONNX inference. Results are handed back one by one so the caller can
-  /// persist progress after every image.
+  static Future<Map<String, dynamic>> _inferEntry(
+    AvesEntry entry, {
+    required double extentDip,
+    required double threshold,
+    double characterThreshold = characterReviewThreshold,
+    AiTaggingStats? stats,
+  }) async {
+    if (!_loaded && !await load()) {
+      throw const AiTaggingException('手机上的 WD14 模型还没有加载。');
+    }
+    try {
+      final result = await channel.invokeMapMethod<String, dynamic>(
+        'inferEntry',
+        {
+          'uri': entry.uri,
+          'pageId': entry.pageId,
+          'mimeType': entry.mimeType,
+          'dateModifiedMillis': entry.dateModifiedMillis,
+          'rotationDegrees': entry.rotationDegrees,
+          'isFlipped': entry.isFlipped,
+          'targetPixels': 448,
+          'threshold': threshold,
+          'characterThreshold': characterThreshold,
+        },
+      );
+      if (result != null) {
+        if (result['ok'] != true) {
+          throw AiTaggingException('${result['error'] ?? '手机模型推理失败'}');
+        }
+        final fetchMs = (result['fetchMs'] as num?)?.toInt() ?? 0;
+        if (fetchMs > 0) {
+          stats?.addThumbnail('native', fetchMs, 0);
+        }
+        return result;
+      }
+    } on MissingPluginException {
+      // Fall back to the older thumbnail-bytes method on an outdated native layer.
+    }
+
+    final thumb = await AiTaggingService.thumbnailBytes(
+      entry,
+      extentDip,
+      stats,
+    );
+    if (thumb == null || thumb.$1.isEmpty) {
+      throw const AiTaggingException('拿不到缩略图');
+    }
+    return _infer(
+      thumb.$1,
+      threshold: threshold,
+      characterThreshold: characterThreshold,
+    );
+  }
+
+  /// Tags entries sequentially. The native handler decodes each thumbnail and
+  /// runs ONNX in one place, so no JPEG is encoded or sent over a channel.
   static Future<List<AiTaggingOutcome>> tag(
     List<AvesEntry> entries, {
     required double extentDip,
@@ -187,22 +240,7 @@ class OnDeviceWd14Tagger {
       throw const AiTaggingException('手机上的 WD14 模型还没有加载。');
     }
 
-    Future<(Uint8List, String)?> fetch(int index) =>
-        AiTaggingService.thumbnailBytes(images[index], extentDip, stats);
-
-    final cores = Platform.numberOfProcessors;
-    final maxWorkers = cores >= 8 ? 4 : (cores >= 4 ? 2 : 1);
-    final workers = concurrency.clamp(1, maxWorkers);
     final saveSize = saveBatchSize.clamp(4, 64);
-    final pending = <Future<(Uint8List, String)?>>[];
-    var nextToFetch = 0;
-    void fill() {
-      while (pending.length < workers && nextToFetch < images.length) {
-        pending.add(fetch(nextToFetch++));
-      }
-    }
-
-    fill();
     final saveBatch = <AiTaggingOutcome>[];
     Future<void>? saveInFlight;
     Future<void> flushSave() async {
@@ -210,8 +248,8 @@ class OnDeviceWd14Tagger {
         saveBatch.clear();
         return;
       }
-      // Let the previous database write continue while the next thumbnails
-      // are inferred, but never allow two writes to race each other.
+      // Let the previous database write continue while the next image is
+      // inferred, but never allow two writes to race each other.
       if (saveInFlight != null) await saveInFlight;
       if (saveBatch.isEmpty) return;
       final batch = List<AiTaggingOutcome>.of(saveBatch);
@@ -221,30 +259,24 @@ class OnDeviceWd14Tagger {
 
     for (var i = 0; i < images.length; i++) {
       if (isCancelled?.call() ?? false) break;
-      final thumb = await pending.removeAt(0);
-      fill();
-
       final entry = images[i];
       AiTaggingOutcome outcome;
-      if (thumb == null || thumb.$1.isEmpty) {
+      try {
+        final raw = await _inferEntry(
+          entry,
+          extentDip: extentDip,
+          threshold: threshold,
+          stats: stats,
+        );
+        stats?.deviceMs += (raw['ms'] as num?)?.toInt() ?? 0;
+        stats?.deviceCount++;
+        outcome = outcomeFromRaw(entry.id, raw);
+      } catch (error) {
         outcome = AiTaggingOutcome(
           entryId: entry.id,
           ok: false,
-          error: '拿不到缩略图',
+          error: AiTaggingService.describeError(error),
         );
-      } else {
-        try {
-          final raw = await _infer(thumb.$1, threshold: threshold);
-          stats?.deviceMs += (raw['ms'] as num?)?.toInt() ?? 0;
-          stats?.deviceCount++;
-          outcome = outcomeFromRaw(entry.id, raw);
-        } catch (error) {
-          outcome = AiTaggingOutcome(
-            entryId: entry.id,
-            ok: false,
-            error: AiTaggingService.describeError(error),
-          );
-        }
       }
       outcomes.add(outcome);
       saveBatch.add(outcome);

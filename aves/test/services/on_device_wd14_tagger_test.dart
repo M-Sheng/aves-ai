@@ -1,7 +1,12 @@
+import 'package:aves/model/entry/entry.dart';
+import 'package:aves/services/ai_tagging_service.dart';
 import 'package:aves/services/on_device_wd14_tagger.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('on-device rules mirror the desktop publish policy', () {
     final outcome = OnDeviceWd14Tagger.outcomeFromRaw(42, {
       'characters': [
@@ -41,4 +46,88 @@ void main() {
       }),
     );
   });
+
+  test(
+    'local tagging uses native thumbnail decoding without JPEG round trip',
+    () async {
+      var inferEntryCalls = 0;
+      var inferBytesCalls = 0;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
+        call,
+      ) async {
+        switch (call.method) {
+          case 'unload':
+            return {'ok': true};
+          case 'load':
+            return {'ok': true, 'tags': 9083, 'backend': 'CPU'};
+          case 'inferEntry':
+            inferEntryCalls++;
+            expect(
+              call.arguments['uri'],
+              'content://media/external/images/media/7',
+            );
+            expect(call.arguments['mimeType'], 'image/jpeg');
+            return {
+              'ok': true,
+              'fetchMs': 12,
+              'ms': 34,
+              'characters': [],
+              'tags': [],
+              'ratings': {},
+            };
+          case 'infer':
+            inferBytesCalls++;
+            return {
+              'ok': false,
+              'error': 'legacy byte path should not be used',
+            };
+          default:
+            return null;
+        }
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          OnDeviceWd14Tagger.channel,
+          null,
+        ),
+      );
+      await OnDeviceWd14Tagger.unload();
+      final entry = AvesEntry(
+        id: 7,
+        uri: 'content://media/external/images/media/7',
+        path: '/storage/emulated/0/DCIM/photo.jpg',
+        contentId: 7,
+        pageId: null,
+        sourceMimeType: 'image/jpeg',
+        width: 1080,
+        height: 1920,
+        sourceRotationDegrees: 0,
+        sizeBytes: 1024,
+        sourceTitle: 'photo',
+        dateAddedSecs: 7,
+        dateModifiedMillis: 7,
+        sourceDateTakenMillis: 7,
+        durationMillis: null,
+        trashed: false,
+        origin: 0,
+      );
+      final stats = AiTaggingStats();
+
+      final outcomes = await OnDeviceWd14Tagger.tag(
+        [entry],
+        extentDip: 448,
+        threshold: 0.35,
+        stats: stats,
+      );
+
+      expect(inferEntryCalls, 1);
+      expect(inferBytesCalls, 0);
+      expect(outcomes.single.ok, isTrue);
+      expect(stats.deviceMs, 34);
+      expect(stats.thumbMs, 12);
+      expect(stats.thumbMethods['native'], 1);
+    },
+  );
 }

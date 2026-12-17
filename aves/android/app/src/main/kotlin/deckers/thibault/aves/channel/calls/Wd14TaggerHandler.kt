@@ -10,12 +10,17 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.core.net.toUri
+import deckers.thibault.aves.channel.streams.darttoplatform.ByteSink
+import deckers.thibault.aves.decoding.ThumbnailFetcher
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.InputStream
 import java.nio.FloatBuffer
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -92,6 +97,7 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
                     }
                 }
             }
+            "inferEntry" -> run(result) { inferEntry(call) }
             else -> result.notImplemented()
         }
     }
@@ -208,13 +214,104 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         generalIndices = IntArray(0)
     }
 
+    private fun inferEntry(call: MethodCall): Map<String, Any> {
+        if (session == null) {
+            return mapOf("ok" to false, "error" to "WD14 模型还没加载")
+        }
+        val uriText = call.argument<String>("uri")
+            ?: return mapOf("ok" to false, "error" to "缺少图片地址")
+        val mimeType = call.argument<String>("mimeType")
+            ?: return mapOf("ok" to false, "error" to "缺少图片类型")
+        val pageId = call.argument<Int>("pageId")
+        val dateModifiedMillis = call.argument<Number>("dateModifiedMillis")?.toLong() ?: 0L
+        val rotationDegrees = call.argument<Int>("rotationDegrees") ?: 0
+        val isFlipped = call.argument<Boolean>("isFlipped") ?: false
+        val targetPixels = (call.argument<Number>("targetPixels")?.toInt() ?: INPUT_SIZE).coerceAtLeast(64)
+        val threshold = (call.argument<Double>("threshold") ?: 0.35).toFloat()
+        val characterThreshold = (call.argument<Double>("characterThreshold") ?: 0.5).toFloat()
+        val density = context.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        val extentDip = targetPixels.toDouble() / density
+        val fetcher = ThumbnailFetcher(
+            context = context,
+            uri = uriText.toUri(),
+            pageId = pageId,
+            decoded = false,
+            mimeType = mimeType,
+            dateModifiedMillis = dateModifiedMillis,
+            rotationDegrees = rotationDegrees,
+            isFlipped = isFlipped,
+            widthDip = extentDip,
+            heightDip = extentDip,
+            videoMethods = null,
+            result = object : ByteSink {
+                override fun streamBytes(inputStream: InputStream): Boolean = false
+                override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                    Log.w(TAG, "thumbnail error: $errorCode $errorMessage")
+                }
+            },
+        )
+
+        val fetchStarted = System.nanoTime()
+        var bitmap: Bitmap? = null
+        var ownsBitmap = false
+        var lastError: String? = null
+        fun tryFetch(owned: Boolean, fetch: () -> Bitmap?): Boolean {
+            return try {
+                val loaded = fetch()
+                if (loaded != null) {
+                    bitmap = loaded
+                    ownsBitmap = owned
+                    true
+                } else {
+                    false
+                }
+            } catch (t: Throwable) {
+                lastError = t.message ?: t.javaClass.simpleName
+                Log.w(TAG, "thumbnail fetch failed", t)
+                false
+            }
+        }
+
+        if (!tryFetch(true) { fetcher.getByDecoding() } &&
+            !tryFetch(false) { fetcher.getByGlide() } &&
+            !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && tryFetch(false) { fetcher.getByResolver() }) &&
+            !tryFetch(false) { fetcher.getByMediaStore() }
+        ) {
+            return mapOf("ok" to false, "error" to "无法读取缩略图${lastError?.let { "：$it" } ?: ""}")
+        }
+        val fetchMs = ((System.nanoTime() - fetchStarted) / 1_000_000L).toInt()
+        val loadedBitmap = bitmap ?: return mapOf("ok" to false, "error" to "无法读取缩略图")
+        return try {
+            val result = infer(loadedBitmap, threshold, characterThreshold)
+            if (result["ok"] == true) result + ("fetchMs" to fetchMs) else result
+        } finally {
+            if (ownsBitmap && !loadedBitmap.isRecycled) loadedBitmap.recycle()
+        }
+    }
+
     private fun infer(imageBytes: ByteArray, threshold: Float, characterThreshold: Float): Map<String, Any> {
+        val options = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inScaled = false
+            inDensity = 0
+            inTargetDensity = 0
+        }
+        val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, options)
+            ?: throw IllegalArgumentException("无法解码缩略图")
+        return try {
+            infer(decoded, threshold, characterThreshold)
+        } finally {
+            decoded.recycle()
+        }
+    }
+
+    private fun infer(decoded: Bitmap, threshold: Float, characterThreshold: Float): Map<String, Any> {
         val currentSession = session ?: return mapOf("ok" to false, "error" to "WD14 模型还没加载")
         val currentEnvironment = environment ?: return mapOf("ok" to false, "error" to "ONNX 环境未初始化")
         val currentInputName = inputName ?: return mapOf("ok" to false, "error" to "模型输入名未知")
 
         val started = System.nanoTime()
-        val tensorData = preprocess(imageBytes)
+        val tensorData = preprocess(decoded)
         val shape = longArrayOf(1, INPUT_SIZE.toLong(), INPUT_SIZE.toLong(), 3)
 
         OnnxTensor.createTensor(currentEnvironment, FloatBuffer.wrap(tensorData), shape).use { tensor ->
@@ -280,7 +377,14 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         }
         val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, options)
             ?: throw IllegalArgumentException("无法解码缩略图")
+        return try {
+            preprocess(decoded)
+        } finally {
+            decoded.recycle()
+        }
+    }
 
+    private fun preprocess(decoded: Bitmap): FloatArray {
         val scale = min(
             INPUT_SIZE.toFloat() / decoded.width,
             INPUT_SIZE.toFloat() / decoded.height,
@@ -290,19 +394,15 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         val left = (INPUT_SIZE - drawnWidth) / 2f
         val top = (INPUT_SIZE - drawnHeight) / 2f
         destinationRect.set(left, top, left + drawnWidth, top + drawnHeight)
-        try {
-            squareCanvas.drawColor(Color.WHITE)
-            squareCanvas.drawBitmap(decoded, null, destinationRect, bitmapPaint)
-        } finally {
-            decoded.recycle()
-        }
+        squareCanvas.drawColor(Color.WHITE)
+        squareCanvas.drawBitmap(decoded, null, destinationRect, bitmapPaint)
 
         squareBitmap.getPixels(pixelBuffer, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
         var cursor = 0
         for (pixel in pixelBuffer) {
             val alpha = (pixel ushr 24) and 0xff
             if (alpha == 0xff) {
-                // JPEG thumbnails are opaque, so avoid the blend arithmetic in the common path.
+                // Opaque thumbnails avoid blend arithmetic on the hot path.
                 tensorBuffer[cursor++] = (pixel and 0xff).toFloat()
                 tensorBuffer[cursor++] = ((pixel shr 8) and 0xff).toFloat()
                 tensorBuffer[cursor++] = ((pixel shr 16) and 0xff).toFloat()
