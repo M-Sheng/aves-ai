@@ -47,8 +47,8 @@ void main() {
             'installed': installed,
             'loaded': false,
             'dir': '/tmp/wd14',
-            'model': 'model.onnx',
-            'tags': 'selected_tags.csv',
+            'model': OnDeviceWd14Tagger.modelFile,
+            'tags': OnDeviceWd14Tagger.tagsFile,
           };
         case 'load':
           onLoad();

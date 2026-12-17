@@ -94,7 +94,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       context: context,
       message:
           '从互联网下载 WD14 模型？\n\n'
-          '约 356 MB，建议连接 Wi-Fi。只需下载一次；中断后重试会继续下载，'
+          '约 106 MB，建议连接 Wi-Fi。只需下载一次；中断后重试会继续下载，'
           '完成后断网也能在手机本地打标签。',
       ok: '下载',
       cancel: '取消',
@@ -147,6 +147,15 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       _say('连上了：$health');
     } catch (error) {
       _say('连不上：${AiTaggingService.describeError(error)}');
+    }
+  }
+
+  Future<void> _requestStop() async {
+    if (_stopRequested) return;
+    setState(() => _stopRequested = true);
+    _say('正在停止：当前这一张处理完就结束…');
+    if (settings.aiTaggingUseOnDevice) {
+      await OnDeviceWd14Tagger.cancel();
     }
   }
 
@@ -642,7 +651,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                     FilledButton.icon(
                       onPressed: _running ? null : _installDeviceModel,
                       icon: const Icon(Icons.download),
-                      label: const Text('联网下载 WD14（约 356 MB）'),
+                      label: const Text('联网下载 WD14（约 106 MB）'),
                     ),
                   ],
                 ],
@@ -766,10 +775,8 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
               ),
               const SizedBox(width: 8),
               OutlinedButton(
-                onPressed: _running
-                    ? () => setState(() => _stopRequested = true)
-                    : null,
-                child: const Text('停止'),
+                onPressed: _running && !_stopRequested ? _requestStop : null,
+                child: Text(_stopRequested ? '正在停止…' : '停止'),
               ),
             ],
           ),

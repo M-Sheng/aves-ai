@@ -5,7 +5,7 @@
 ![platform](https://img.shields.io/badge/手机端-Android-3ddc84)
 ![python](https://img.shields.io/badge/python-3.11%2B-3776ab)
 ![license](https://img.shields.io/badge/license-MIT%20%2B%20BSD--3--Clause-blue)
-![model](https://img.shields.io/badge/model-WD14%20vit--tagger--v2-ff69b4)
+![model](https://img.shields.io/badge/model-WD14%20ConvNeXt%20v3%20INT8-ff69b4)
 ![app](https://img.shields.io/badge/相册-Aves%20fork-1f6feb)
 [![GitHub](https://img.shields.io/badge/GitHub-M--Sheng%2Faves--ai-181717)](https://github.com/M-Sheng/aves-ai)
 
@@ -13,13 +13,13 @@
 > 电脑端服务仍作为可选模式保留，适合桌面批处理或接入自己的插件模型。
 
 手机里攒了几千张同人图和截图，想按角色翻，系统相册却只能按时间。Aves AI 把
-[WD14 tagger](https://huggingface.co/SmilingWolf/wd-v1-4-vit-tagger-v2)（9083 个标签，其中 2132 个角色名）
+[WD ConvNeXt v3 tagger](https://huggingface.co/SmilingWolf/wd-convnext-tagger-v3)（10861 个标签，其中 2751 个角色名）
 接到你的相册上：模型下载完成后由手机本地生成缩略图并推理，标签存进 Aves 自己的数据库。
 
-- **完全本地** —— 原生层直接把缩略图解码、预处理并交给 CPU 上的 WD14 推理，不再经过 JPEG 中转；模型支持并行分块下载与断点续传。
+- **完全本地** —— 原生层直接在手机 CPU 上运行 256 px 的 ConvNeXt v3 QUInt8 模型，最多使用 8 线程；相比旧版 448 px ViT，基准单张耗时下降约 9 倍。模型约 106 MB，支持 8 路分块下载与断点续传。
 - **层级标签** —— `角色|Shameimaru Aya`、`作品|Touhou Project`、`分级|R18`，点一下筛出某个角色的全部图片。
 - **标签管理** —— 角色名支持中英文显示切换，可对单张图片添加、改名或删除标签。
-- **抗中断** —— 分批评分并增量保存；中途停止时，已经完成的标签会保留。
+- **抗中断** —— 分批评分并增量保存；点停止会在当前这一张处理完后立即结束，已经完成的标签会保留。
 
 ## 它长什么样
 
@@ -36,10 +36,10 @@
 
 ```text
 手机相册（DCIM/…）
-      │  ① 本地解码并缩放到 WD14 需要的 448 px
+      │  ① 本地解码并缩放到 WD14 需要的 256 px
       ▼
 手机内 ONNX Runtime（下载模型后不再需要网络）
-      │  ② CPU 4 线程推理（避免 NNAPI 分片带来的严重减速）
+      │  ② CPU 最多 8 线程推理 ConvNeXt v3 QUInt8
       │  ③ WD14 → 角色 / 通用标签 / 分级
       ▼
 Aves AI：标签与语义向量写进本地数据库，按 角色 → Shameimaru Aya 浏览
@@ -70,7 +70,7 @@ fork 的源码在 [aves/](aves/FORK.md)，改了哪些地方、怎么构建都�
 照旧走原生筛选，不会被语义接管。结果页顶上那一行会写出它听懂了什么
 （`识别到 昏暗 · 初音未来（角色），相册里没有这些角色的标签，改按「黑暗」和画面相似度排序 · 12 张`）。
 
-中文是查出来的，不是猜出来的：WD14 的 9083 个英文标签有一张
+中文是查出来的，不是猜出来的：WD14 的英文标签有一张
 [中文对照表](docs/SEMANTIC.md#7-中文对照表)（95.9% 有中文名，来自 MIT 授权的 Danbooru 对照表），
 `1girl` 认成「女孩 / 单个女孩」，角色名连系列一起认（「东方的角色」= 东方 Project 全员）。
 融合打分的代码在 `aves/lib/services/hybrid_ranking.dart`，有 11 个单测钉住每一条规则。
@@ -80,7 +80,7 @@ fork 的源码在 [aves/](aves/FORK.md)，改了哪些地方、怎么构建都�
 ### 1. 手机端（推荐：完全本地）
 
 安装 fork 版 Aves，进入右上角 ✨ → **AI 打标签** → **手机本机识别（无需电脑）**，
-联网下载一次 WD14 模型（约 356 MB），然后点击 **开始本地打标签**。之后断网也能使用。
+联网下载一次 WD14 模型（约 106 MB），然后点击 **开始本地打标签**。之后断网也能使用。
 
 页面还支持角色标签中英文显示、单张图片标签的添加/改名/删除，以及清空全部 App 标签。
 源码构建见 [aves/FORK.md](aves/FORK.md)。
@@ -205,7 +205,7 @@ pyproject.toml       能 `pip install -e ".[dml,dev]"`，也带着 pytest 的配
 
 ## 已知限制
 
-- 首次使用本地模式需要联网下载约 356 MB 的 WD14 模型；下载完成后可断网推理。
+- 首次使用本地模式需要联网下载约 106 MB 的 WD14 ConvNeXt v3 模型；下载完成后可断网推理。
 - 设备性能决定分类速度。日志会显示当前 CPU 后端及平均耗时。
 - App 进程被系统直接杀掉时，尚未保存的那一小批标签仍可能丢失。
 - 标签只存在于 Aves（fork 版）自己的数据库里，换个相册 App 就看不到。
@@ -226,4 +226,5 @@ pyproject.toml       能 `pip install -e ".[dml,dev]"`，也带着 pytest 的配
 有一处范围要注意：`aves/` 是 [Aves](https://github.com/deckerst/aves) 的 fork，沿用上游
 **BSD 3-Clause**（源码在 [aves/](aves/FORK.md)，版权与许可证原文见 `aves/LICENSE`）。用到的其他上游组件：
 [wd14-API-onnx](https://github.com/bilebee/wd14-API-onnx)（MIT，用于核对预处理）、
-模型 [`wd-v1-4-vit-tagger-v2`](https://huggingface.co/SmilingWolf/wd-v1-4-vit-tagger-v2)（以模型页条款为准）。
+模型：[`wd-convnext-tagger-v3`](https://huggingface.co/SmilingWolf/wd-convnext-tagger-v3)（手机端使用其 Apache-2.0 QUInt8 转换版，以模型页条款为准）；
+电脑端可选模式仍使用 [`wd-v1-4-vit-tagger-v2`](https://huggingface.co/SmilingWolf/wd-v1-4-vit-tagger-v2)。

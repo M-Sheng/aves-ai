@@ -4,6 +4,26 @@ import 'package:aves/services/on_device_wd14_tagger.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+AvesEntry _entry(int id) => AvesEntry(
+  id: id,
+  uri: 'content://media/external/images/media/$id',
+  path: '/storage/emulated/0/DCIM/photo_$id.jpg',
+  contentId: id,
+  pageId: null,
+  sourceMimeType: 'image/jpeg',
+  width: 1080,
+  height: 1920,
+  sourceRotationDegrees: 0,
+  sizeBytes: 1024,
+  sourceTitle: 'photo_$id',
+  dateAddedSecs: id,
+  dateModifiedMillis: id,
+  sourceDateTakenMillis: id,
+  durationMillis: null,
+  trashed: false,
+  origin: 0,
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -61,7 +81,7 @@ void main() {
         case 'unload':
           return {'ok': true};
         case 'load':
-          return {'ok': true, 'tags': 9083, 'backend': 'CPU'};
+          return {'ok': true, 'tags': 10861, 'backend': 'CPU×8线程'};
         case 'inferBatch':
           batchCalls++;
           final entries = call.arguments['entries'] as List;
@@ -72,6 +92,7 @@ void main() {
             'content://media/external/images/media/${100 + (batchCalls - 1) * 8}',
           );
           expect(first['mimeType'], 'image/jpeg');
+          expect(first['targetPixels'], 256);
           return {
             'ok': true,
             'results': [
@@ -101,26 +122,7 @@ void main() {
           messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, null),
     );
     await OnDeviceWd14Tagger.unload();
-    AvesEntry entry(int id) => AvesEntry(
-      id: id,
-      uri: 'content://media/external/images/media/$id',
-      path: '/storage/emulated/0/DCIM/photo_$id.jpg',
-      contentId: id,
-      pageId: null,
-      sourceMimeType: 'image/jpeg',
-      width: 1080,
-      height: 1920,
-      sourceRotationDegrees: 0,
-      sizeBytes: 1024,
-      sourceTitle: 'photo_$id',
-      dateAddedSecs: id,
-      dateModifiedMillis: id,
-      sourceDateTakenMillis: id,
-      durationMillis: null,
-      trashed: false,
-      origin: 0,
-    );
-    final entries = List.generate(20, (index) => entry(100 + index));
+    final entries = List.generate(20, (index) => _entry(100 + index));
     final stats = AiTaggingStats();
 
     final outcomes = await OnDeviceWd14Tagger.tag(
@@ -141,5 +143,70 @@ void main() {
     expect(stats.deviceMs, 34 * 20);
     expect(stats.thumbMs, 12 * 20);
     expect(stats.thumbMethods['native'], 20);
+  });
+
+  test('native cancellation stops a batch after the current image', () async {
+    var batchCalls = 0;
+    var cancelCalls = 0;
+    final progress = <int>[];
+    final saved = <AiTaggingOutcome>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
+      call,
+    ) async {
+      switch (call.method) {
+        case 'unload':
+          return {'ok': true};
+        case 'load':
+          return {'ok': true, 'tags': 10861, 'backend': 'CPU×8线程'};
+        case 'cancel':
+          cancelCalls++;
+          return {'ok': true};
+        case 'inferBatch':
+          batchCalls++;
+          final entries = call.arguments['entries'] as List;
+          expect(entries, hasLength(16));
+          return {
+            'ok': true,
+            'cancelled': true,
+            'results': [
+              {
+                'ok': true,
+                'fetchMs': 5,
+                'ms': 40,
+                'characters': [],
+                'tags': [],
+                'ratings': {},
+              },
+            ],
+          };
+        default:
+          return null;
+      }
+    });
+    addTearDown(
+      () =>
+          messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, null),
+    );
+    await OnDeviceWd14Tagger.unload();
+    final entries = List.generate(16, (index) => _entry(200 + index));
+
+    final outcomes = await OnDeviceWd14Tagger.tag(
+      entries,
+      extentDip: 256,
+      threshold: 0.35,
+      concurrency: 16,
+      saveBatchSize: 4,
+      onProgress: (done, total) => progress.add(done),
+      onOutcomes: (batch) async => saved.addAll(batch),
+    );
+    await OnDeviceWd14Tagger.cancel();
+
+    expect(batchCalls, 1);
+    expect(cancelCalls, 1);
+    expect(outcomes, hasLength(1));
+    expect(saved, hasLength(1));
+    expect(progress, [1]);
   });
 }

@@ -9,27 +9,31 @@ import 'package:flutter/services.dart';
 
 /// WD14 inference on the phone.
 ///
-/// The 356 MB model is downloaded once directly from a pinned public model
-/// revision and kept in app-private storage. A computer is not involved.
-/// Thumbnails are then decoded and scored locally; no photo bytes leave the
-/// phone.
+/// The 106 MB ConvNeXt v3 QUInt8 model is downloaded once directly from a
+/// pinned public revision and kept in app-private storage. It runs at 256x256
+/// instead of the old ViT's 448x448, which cuts CPU work by roughly 9x. A
+/// computer is not involved; no photo bytes leave the phone.
 class OnDeviceWd14Tagger {
   static const channel = MethodChannel('deckers.thibault/aves/wd14');
 
-  static const modelFile = 'model.onnx';
-  static const tagsFile = 'selected_tags.csv';
-  static const _modelRepo = 'SmilingWolf/wd-v1-4-vit-tagger-v2';
-  static const _modelCommit = '1f3f3e8ae769634e31e1ef696df11ec37493e4f2';
-  static const _modelBytes = 373287959;
-  static const _tagsBytes = 253906;
+  static const modelFile = 'wd_convnext_v3_q8_256.onnx';
+  static const tagsFile = 'wd_convnext_v3_tags.csv';
+  static const inputPixels = 256;
+  static const _modelRepo = 'Smashinfries/wd-convnext-tagger-v3-onnx-mobile';
+  static const _modelCommit = 'f574b1b7c24a41b275fa0169f5a6905402f58870';
+  static const _modelRemoteFile = 'wd-convnext-tagger-v3-quint8.onnx';
+  static const _modelBytes = 111103266;
+  static const _tagsRepo = 'SmilingWolf/wd-convnext-tagger-v3';
+  static const _tagsCommit = 'd39e46de298d27340111b64965e20b8185c407e6';
+  static const _tagsBytes = 308468;
 
   static const _modelSources = [
-    'https://hf-mirror.com/$_modelRepo/resolve/$_modelCommit/model.onnx?download=true',
-    'https://huggingface.co/$_modelRepo/resolve/$_modelCommit/model.onnx?download=true',
+    'https://hf-mirror.com/$_modelRepo/resolve/$_modelCommit/$_modelRemoteFile?download=true',
+    'https://huggingface.co/$_modelRepo/resolve/$_modelCommit/$_modelRemoteFile?download=true',
   ];
   static const _tagsSources = [
-    'https://hf-mirror.com/$_modelRepo/resolve/$_modelCommit/selected_tags.csv?download=true',
-    'https://huggingface.co/$_modelRepo/resolve/$_modelCommit/selected_tags.csv?download=true',
+    'https://hf-mirror.com/$_tagsRepo/resolve/$_tagsCommit/selected_tags.csv?download=true',
+    'https://huggingface.co/$_tagsRepo/resolve/$_tagsCommit/selected_tags.csv?download=true',
   ];
 
   static const characterReviewThreshold = 0.5;
@@ -111,7 +115,31 @@ class OnDeviceWd14Tagger {
     if (!await load()) {
       throw const AiTaggingException('模型下载完成但加载失败，可能是内存不足或模型格式不兼容。');
     }
+    await _removeLegacyModels();
     onProgress?.call(1);
+  }
+
+  static Future<void> _removeLegacyModels() async {
+    final dir = await modelDir();
+    if (dir == null) return;
+    for (final name in const ['model.onnx', 'selected_tags.csv']) {
+      try {
+        final file = File('$dir/$name');
+        if (await file.exists()) await file.delete();
+      } catch (_) {
+        // Old files are optional cleanup.
+      }
+    }
+  }
+
+  /// Cancels the current native batch after the image already being inferred.
+  /// Safe to call when nothing is running.
+  static Future<void> cancel() async {
+    try {
+      await channel.invokeMethod<void>('cancel');
+    } catch (_) {
+      // Older native layers do not expose cancellation.
+    }
   }
 
   static Future<void> _downloadFromSources(
@@ -145,6 +173,7 @@ class OnDeviceWd14Tagger {
     dest: dest,
     expectedBytes: expectedBytes,
     onProgress: onProgress,
+    connections: 8,
   );
 
   static Future<Map<String, dynamic>> _infer(
@@ -178,7 +207,7 @@ class OnDeviceWd14Tagger {
     'dateModifiedMillis': entry.dateModifiedMillis,
     'rotationDegrees': entry.rotationDegrees,
     'isFlipped': entry.isFlipped,
-    'targetPixels': 448,
+    'targetPixels': inputPixels,
     'threshold': threshold,
     'characterThreshold': characterThreshold,
   };
@@ -229,11 +258,12 @@ class OnDeviceWd14Tagger {
     );
   }
 
-  static Future<List<Map<String, dynamic>>> _inferEntries(
+  static Future<_InferBatchResult> _inferEntries(
     List<AvesEntry> entries, {
     required double extentDip,
     required double threshold,
     AiTaggingStats? stats,
+    bool Function()? isCancelled,
   }) async {
     if (!_loaded && !await load()) {
       throw const AiTaggingException('手机上的 WD14 模型还没有加载。');
@@ -258,8 +288,11 @@ class OnDeviceWd14Tagger {
         if (result['ok'] != true) {
           throw AiTaggingException('${result['error'] ?? '手机模型批量推理失败'}');
         }
+        final cancelled = result['cancelled'] == true;
         final rawResults = result['results'];
-        if (rawResults is! List || rawResults.length != entries.length) {
+        if (rawResults is! List ||
+            rawResults.length > entries.length ||
+            (!cancelled && rawResults.length != entries.length)) {
           throw const AiTaggingException('手机模型返回的批量结果数量不正确');
         }
         final parsed = <Map<String, dynamic>>[];
@@ -273,7 +306,7 @@ class OnDeviceWd14Tagger {
           if (fetchMs > 0) stats?.addThumbnail('native', fetchMs, 0);
           parsed.add(item);
         }
-        return parsed;
+        return _InferBatchResult(parsed, cancelled: cancelled);
       }
     } on MissingPluginException {
       // Older native layers only expose the single-entry methods.
@@ -281,6 +314,9 @@ class OnDeviceWd14Tagger {
 
     final fallback = <Map<String, dynamic>>[];
     for (final entry in entries) {
+      if (isCancelled?.call() ?? false) {
+        return _InferBatchResult(fallback, cancelled: true);
+      }
       try {
         fallback.add(
           await _inferEntry(
@@ -297,7 +333,7 @@ class OnDeviceWd14Tagger {
         });
       }
     }
-    return fallback;
+    return _InferBatchResult(fallback);
   }
 
   /// Tags entries in batches. Each native call receives up to [concurrency]
@@ -341,13 +377,15 @@ class OnDeviceWd14Tagger {
       if (isCancelled?.call() ?? false) break;
       final end = math.min(cursor + inferenceBatchSize, images.length);
       final slice = images.sublist(cursor, end);
-      final raws = await _inferEntries(
+      final batch = await _inferEntries(
         slice,
         extentDip: extentDip,
         threshold: threshold,
         stats: stats,
+        isCancelled: isCancelled,
       );
-      for (var index = 0; index < slice.length; index++) {
+      final raws = batch.results;
+      for (var index = 0; index < raws.length; index++) {
         final entry = slice[index];
         final raw = raws[index];
         final AiTaggingOutcome outcome;
@@ -366,8 +404,9 @@ class OnDeviceWd14Tagger {
         saveBatch.add(outcome);
         if (saveBatch.length >= saveSize) await flushSave();
       }
-      cursor = end;
+      cursor += raws.length;
       onProgress?.call(cursor, images.length);
+      if (batch.cancelled || (isCancelled?.call() ?? false)) break;
     }
     await flushSave();
     if (saveInFlight != null) await saveInFlight;
@@ -489,4 +528,11 @@ class OnDeviceWd14Tagger {
     final match = RegExp(r'\s*[（(]([^()（）]*)[)）]\s*$').firstMatch(key);
     return match?.group(1)?.trim() ?? '';
   }
+}
+
+class _InferBatchResult {
+  final List<Map<String, dynamic>> results;
+  final bool cancelled;
+
+  const _InferBatchResult(this.results, {this.cancelled = false});
 }
