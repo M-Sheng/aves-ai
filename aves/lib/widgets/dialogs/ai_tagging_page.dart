@@ -34,9 +34,9 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
 
   /// the stored value is only trusted when the dropdown knows it
   int get _concurrency =>
-      const [1, 2, 4, 8].contains(settings.aiTaggingConcurrency)
+      const [1, 2, 4, 8, 16].contains(settings.aiTaggingConcurrency)
       ? settings.aiTaggingConcurrency
-      : 4;
+      : 8;
 
   bool _skipTagged = true;
   bool _running = false;
@@ -730,9 +730,9 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                 onChanged: _running
                     ? null
                     : (v) => setState(
-                        () => settings.aiTaggingConcurrency = v ?? 4,
+                        () => settings.aiTaggingConcurrency = v ?? 8,
                       ),
-                items: const [1, 2, 4, 8]
+                items: const [1, 2, 4, 8, 16]
                     .map(
                       (v) => DropdownMenuItem<int>(value: v, child: Text('$v')),
                     )

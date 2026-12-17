@@ -21,11 +21,11 @@ mixin AiTaggingSettings on SettingsAccess {
 
   /// how many thumbnails to decode at once
   ///
-  /// Getting a thumbnail out of the phone costs far more than the tagging
-  /// itself, and the decodes are independent, so overlapping a few of them is
-  /// the cheapest speedup there is. Beyond ~4 the phone's decoder saturates.
+  /// Sending several entries in one native call lets thumbnail decoding for
+  /// the next image overlap the current ONNX inference and removes a channel
+  /// round trip per image. 16 entries are still only a few MB of thumbnails.
   int get aiTaggingConcurrency =>
-      getInt(SettingKeys.aiTaggingConcurrencyKey) ?? 4;
+      getInt(SettingKeys.aiTaggingConcurrencyKey) ?? 8;
 
   set aiTaggingConcurrency(int newValue) =>
       set(SettingKeys.aiTaggingConcurrencyKey, newValue);

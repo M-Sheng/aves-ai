@@ -22,7 +22,9 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.InputStream
 import java.nio.FloatBuffer
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.max
 import kotlin.math.min
 
@@ -39,11 +41,13 @@ import kotlin.math.min
  *
  * Channel: `deckers.thibault/aves/wd14`
  *
- *   dir()                          -> String
- *   status()                       -> {installed, loaded, dir}
- *   load()                         -> {ok, dir, tags}
- *   infer({image, threshold, char})-> {ok, characters, tags, ratings, ms}
- *   unload()                       -> {ok}
+ *   dir()                           -> String
+ *   status()                        -> {installed, loaded, dir}
+ *   load()                          -> {ok, dir, tags}
+ *   infer({image, threshold, char}) -> {ok, characters, tags, ratings, ms}
+ *   inferEntry({uri, mimeType...})  -> {ok, characters, tags, ratings, ms, fetchMs}
+ *   inferBatch({entries: [...]})    -> {ok, results: [...]}
+ *   unload()                        -> {ok}
  */
 class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCallHandler {
 
@@ -58,8 +62,28 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         private const val CATEGORY_RATING = 9
     }
 
+    private data class EntryRequest(
+        val uriText: String,
+        val mimeType: String,
+        val pageId: Int?,
+        val dateModifiedMillis: Long,
+        val rotationDegrees: Int,
+        val isFlipped: Boolean,
+        val targetPixels: Int,
+        val threshold: Float,
+        val characterThreshold: Float,
+    )
+
+    private data class FetchedThumbnail(
+        val bitmap: Bitmap?,
+        val ownsBitmap: Boolean,
+        val fetchMs: Int,
+        val error: String?,
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
+    private val decodeExecutor = Executors.newSingleThreadExecutor()
 
     private var environment: OrtEnvironment? = null
     private var session: OrtSession? = null
@@ -91,13 +115,14 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
                 val characterThreshold = call.argument<Double>("characterThreshold") ?: 0.5
                 run(result) {
                     if (image == null || image.isEmpty()) {
-                        mapOf("ok" to false, "error" to "缩略图为空")
+                        mapOf("ok" to false, "error" to "图片为空")
                     } else {
                         infer(image, threshold.toFloat(), characterThreshold.toFloat())
                     }
                 }
             }
             "inferEntry" -> run(result) { inferEntry(call) }
+            "inferBatch" -> run(result) { inferBatch(call) }
             else -> result.notImplemented()
         }
     }
@@ -136,10 +161,10 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         val modelFile = File(dir, MODEL_FILE)
         val tagsFile = File(dir, TAGS_FILE)
         if (!modelFile.exists()) {
-            return mapOf("ok" to false, "error" to "缺少 $MODEL_FILE（请先联网下载模型）")
+            return mapOf("ok" to false, "error" to "缺少 $MODEL_FILE，请先下载手机端模型。")
         }
         if (!tagsFile.exists()) {
-            return mapOf("ok" to false, "error" to "缺少 $TAGS_FILE（请先联网下载模型）")
+            return mapOf("ok" to false, "error" to "缺少 $TAGS_FILE，请先下载手机端模型。")
         }
 
         unload()
@@ -158,7 +183,7 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             }
         }
         if (names.isEmpty()) {
-            return mapOf("ok" to false, "error" to "$TAGS_FILE 没有标签行")
+            return mapOf("ok" to false, "error" to "$TAGS_FILE 没有标签。")
         }
 
         val ortEnvironment = OrtEnvironment.getEnvironment()
@@ -173,9 +198,9 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         }
         val backend = "CPU"
         val loadedInput = loadedSession.inputNames.firstOrNull()
-            ?: throw IllegalArgumentException("模型没有输入")
+            ?: throw IllegalArgumentException("模型没有输入。")
         val loadedOutput = loadedSession.outputNames.firstOrNull()
-            ?: throw IllegalArgumentException("模型没有输出")
+            ?: throw IllegalArgumentException("模型没有输出。")
 
         environment = ortEnvironment
         session = loadedSession
@@ -214,32 +239,47 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         generalIndices = IntArray(0)
     }
 
-    private fun inferEntry(call: MethodCall): Map<String, Any> {
-        if (session == null) {
-            return mapOf("ok" to false, "error" to "WD14 模型还没加载")
-        }
-        val uriText = call.argument<String>("uri")
-            ?: return mapOf("ok" to false, "error" to "缺少图片地址")
-        val mimeType = call.argument<String>("mimeType")
-            ?: return mapOf("ok" to false, "error" to "缺少图片类型")
-        val pageId = call.argument<Int>("pageId")
-        val dateModifiedMillis = call.argument<Number>("dateModifiedMillis")?.toLong() ?: 0L
-        val rotationDegrees = call.argument<Int>("rotationDegrees") ?: 0
-        val isFlipped = call.argument<Boolean>("isFlipped") ?: false
-        val targetPixels = (call.argument<Number>("targetPixels")?.toInt() ?: INPUT_SIZE).coerceAtLeast(64)
-        val threshold = (call.argument<Double>("threshold") ?: 0.35).toFloat()
-        val characterThreshold = (call.argument<Double>("characterThreshold") ?: 0.5).toFloat()
-        val density = context.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
-        val extentDip = targetPixels.toDouble() / density
-        val fetcher = ThumbnailFetcher(
-            context = context,
-            uri = uriText.toUri(),
-            pageId = pageId,
-            decoded = false,
+    private fun parseEntryRequest(
+        args: Map<*, *>,
+        defaultThreshold: Float,
+        defaultCharacterThreshold: Float,
+    ): EntryRequest {
+        val uriText = args["uri"] as? String
+            ?: throw IllegalArgumentException("缺少图片地址")
+        val mimeType = args["mimeType"] as? String
+            ?: throw IllegalArgumentException("缺少图片类型")
+        val pageId = (args["pageId"] as? Number)?.toInt()
+        val dateModifiedMillis = (args["dateModifiedMillis"] as? Number)?.toLong() ?: 0L
+        val rotationDegrees = (args["rotationDegrees"] as? Number)?.toInt() ?: 0
+        val isFlipped = args["isFlipped"] as? Boolean ?: false
+        val targetPixels = ((args["targetPixels"] as? Number)?.toInt() ?: INPUT_SIZE).coerceAtLeast(64)
+        val threshold = (args["threshold"] as? Number)?.toFloat() ?: defaultThreshold
+        val characterThreshold = (args["characterThreshold"] as? Number)?.toFloat() ?: defaultCharacterThreshold
+        return EntryRequest(
+            uriText = uriText,
             mimeType = mimeType,
+            pageId = pageId,
             dateModifiedMillis = dateModifiedMillis,
             rotationDegrees = rotationDegrees,
             isFlipped = isFlipped,
+            targetPixels = targetPixels,
+            threshold = threshold,
+            characterThreshold = characterThreshold,
+        )
+    }
+
+    private fun fetchThumbnail(request: EntryRequest): FetchedThumbnail {
+        val density = context.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        val extentDip = request.targetPixels.toDouble() / density
+        val fetcher = ThumbnailFetcher(
+            context = context,
+            uri = request.uriText.toUri(),
+            pageId = request.pageId,
+            decoded = false,
+            mimeType = request.mimeType,
+            dateModifiedMillis = request.dateModifiedMillis,
+            rotationDegrees = request.rotationDegrees,
+            isFlipped = request.isFlipped,
             widthDip = extentDip,
             heightDip = extentDip,
             videoMethods = null,
@@ -277,16 +317,145 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && tryFetch(false) { fetcher.getByResolver() }) &&
             !tryFetch(false) { fetcher.getByMediaStore() }
         ) {
-            return mapOf("ok" to false, "error" to "无法读取缩略图${lastError?.let { "：$it" } ?: ""}")
+            val fetchMs = ((System.nanoTime() - fetchStarted) / 1_000_000L).toInt()
+            return FetchedThumbnail(
+                bitmap = null,
+                ownsBitmap = false,
+                fetchMs = fetchMs,
+                error = "无法获取缩略图${lastError?.let { "：$it" } ?: ""}",
+            )
         }
         val fetchMs = ((System.nanoTime() - fetchStarted) / 1_000_000L).toInt()
-        val loadedBitmap = bitmap ?: return mapOf("ok" to false, "error" to "无法读取缩略图")
-        return try {
-            val result = infer(loadedBitmap, threshold, characterThreshold)
-            if (result["ok"] == true) result + ("fetchMs" to fetchMs) else result
-        } finally {
-            if (ownsBitmap && !loadedBitmap.isRecycled) loadedBitmap.recycle()
+        val loadedBitmap = bitmap
+        if (loadedBitmap == null) {
+            return FetchedThumbnail(
+                bitmap = null,
+                ownsBitmap = false,
+                fetchMs = fetchMs,
+                error = "无法获取缩略图",
+            )
         }
+        return FetchedThumbnail(
+            bitmap = loadedBitmap,
+            ownsBitmap = ownsBitmap,
+            fetchMs = fetchMs,
+            error = null,
+        )
+    }
+
+    private fun inferRequest(request: EntryRequest): Map<String, Any> {
+        val fetched = fetchThumbnail(request)
+        val error = fetched.error
+        val bitmap = fetched.bitmap
+        if (error != null || bitmap == null) {
+            return mapOf("ok" to false, "error" to (error ?: "无法获取缩略图"))
+        }
+        return try {
+            val result = infer(bitmap, request.threshold, request.characterThreshold)
+            if (result["ok"] == true) result + ("fetchMs" to fetched.fetchMs) else result
+        } finally {
+            if (fetched.ownsBitmap && !bitmap.isRecycled) bitmap.recycle()
+        }
+    }
+
+    private fun inferEntry(call: MethodCall): Map<String, Any> {
+        if (session == null) {
+            return mapOf("ok" to false, "error" to "WD14 模型还没有加载")
+        }
+        val args = call.arguments as? Map<*, *>
+            ?: return mapOf("ok" to false, "error" to "缺少图片参数")
+        return try {
+            inferRequest(parseEntryRequest(args, 0.35f, 0.5f))
+        } catch (t: Throwable) {
+            Log.w(TAG, "single entry failed", t)
+            mapOf("ok" to false, "error" to (t.message ?: t.javaClass.simpleName))
+        }
+    }
+
+    private fun inferBatch(call: MethodCall): Map<String, Any> {
+        if (session == null) {
+            return mapOf("ok" to false, "error" to "WD14 模型还没有加载")
+        }
+        val rawEntries = call.argument<List<*>>("entries")
+            ?: return mapOf("ok" to false, "error" to "缺少批量图片列表")
+        if (rawEntries.isEmpty()) {
+            return mapOf("ok" to true, "results" to emptyList<Map<String, Any>>())
+        }
+        val defaultThreshold = (call.argument<Double>("threshold") ?: 0.35).toFloat()
+        val defaultCharacterThreshold = (call.argument<Double>("characterThreshold") ?: 0.5).toFloat()
+
+        val requests = arrayOfNulls<EntryRequest>(rawEntries.size)
+        val parseErrors = arrayOfNulls<String>(rawEntries.size)
+        val futures = arrayOfNulls<Future<FetchedThumbnail>>(rawEntries.size)
+        for (index in rawEntries.indices) {
+            val raw = rawEntries[index]
+            if (raw !is Map<*, *>) {
+                parseErrors[index] = "无效的图片参数"
+                continue
+            }
+            try {
+                val request = parseEntryRequest(raw, defaultThreshold, defaultCharacterThreshold)
+                requests[index] = request
+                // Queue thumbnail fetches immediately so decoding the next image
+                // overlaps ONNX inference of the current image.
+                futures[index] = decodeExecutor.submit(Callable { fetchThumbnail(request) })
+            } catch (t: Throwable) {
+                parseErrors[index] = t.message ?: t.javaClass.simpleName
+            }
+        }
+
+        val results = ArrayList<Map<String, Any>>(rawEntries.size)
+        try {
+            for (index in rawEntries.indices) {
+                val request = requests[index]
+                if (request == null) {
+                    results.add(mapOf("ok" to false, "error" to (parseErrors[index] ?: "无效的图片参数")))
+                    continue
+                }
+                val future = futures[index]
+                val fetched = try {
+                    future?.get() ?: FetchedThumbnail(null, false, 0, "无法读取缩略图")
+                } catch (t: Throwable) {
+                    val cause = t.cause ?: t
+                    Log.w(TAG, "thumbnail task failed", cause)
+                    FetchedThumbnail(
+                        bitmap = null,
+                        ownsBitmap = false,
+                        fetchMs = 0,
+                        error = "无法获取缩略图：${cause.message ?: cause.javaClass.simpleName}",
+                    )
+                }
+                val bitmap = fetched.bitmap
+                if (bitmap == null) {
+                    results.add(mapOf("ok" to false, "error" to (fetched.error ?: "无法获取缩略图")))
+                    continue
+                }
+                val result = try {
+                    val inferred = infer(bitmap, request.threshold, request.characterThreshold)
+                    if (inferred["ok"] == true) inferred + ("fetchMs" to fetched.fetchMs) else inferred
+                } catch (t: Throwable) {
+                    Log.w(TAG, "batch item inference failed", t)
+                    mapOf("ok" to false, "error" to (t.message ?: t.javaClass.simpleName))
+                } finally {
+                    if (fetched.ownsBitmap && !bitmap.isRecycled) bitmap.recycle()
+                }
+                results.add(result)
+            }
+        } finally {
+            // Recycle any bitmaps that were prefetched but not consumed after an
+            // unexpected abort. Normal runs already recycled them above.
+            for (future in futures) {
+                if (future == null || !future.isDone || future.isCancelled) continue
+                try {
+                    val fetched = future.get()
+                    val bitmap = fetched.bitmap
+                    if (fetched.ownsBitmap && bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+                } catch (_: Throwable) {
+                    // Best-effort cleanup only.
+                }
+            }
+        }
+        return mapOf("ok" to true, "results" to results)
     }
 
     private fun infer(imageBytes: ByteArray, threshold: Float, characterThreshold: Float): Map<String, Any> {
@@ -297,7 +466,7 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             inTargetDensity = 0
         }
         val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, options)
-            ?: throw IllegalArgumentException("无法解码缩略图")
+            ?: throw IllegalArgumentException("无法解码图片")
         return try {
             infer(decoded, threshold, characterThreshold)
         } finally {
@@ -306,7 +475,7 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
     }
 
     private fun infer(decoded: Bitmap, threshold: Float, characterThreshold: Float): Map<String, Any> {
-        val currentSession = session ?: return mapOf("ok" to false, "error" to "WD14 模型还没加载")
+        val currentSession = session ?: return mapOf("ok" to false, "error" to "WD14 模型还没有加载")
         val currentEnvironment = environment ?: return mapOf("ok" to false, "error" to "ONNX 环境未初始化")
         val currentInputName = inputName ?: return mapOf("ok" to false, "error" to "模型输入名未知")
 
@@ -318,7 +487,7 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             currentSession.run(mapOf(currentInputName to tensor)).use { output ->
                 val value = output[0]
                 if (value !is OnnxTensor) {
-                    return mapOf("ok" to false, "error" to "模型输出不是张量")
+                    return mapOf("ok" to false, "error" to "模型输出类型不正确")
                 }
                 val buffer = value.floatBuffer
                 if (scoreBuffer.size != buffer.remaining()) {
@@ -329,7 +498,7 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
                 if (scores.size != tagNames.size) {
                     return mapOf(
                         "ok" to false,
-                        "error" to "模型输出 ${scores.size} 项，但标签表有 ${tagNames.size} 项",
+                        "error" to "模型输出 ${scores.size} 个值，与标签表 ${tagNames.size} 个不一致",
                     )
                 }
 
@@ -376,7 +545,7 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             inTargetDensity = 0
         }
         val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, options)
-            ?: throw IllegalArgumentException("无法解码缩略图")
+            ?: throw IllegalArgumentException("无法解码图片")
         return try {
             preprocess(decoded)
         } finally {

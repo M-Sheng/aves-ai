@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:aves/model/entry/entry.dart';
 import 'package:aves/model/entry/extensions/props.dart';
@@ -166,6 +167,22 @@ class OnDeviceWd14Tagger {
     return result;
   }
 
+  static Map<String, Object?> _entryArguments(
+    AvesEntry entry, {
+    required double threshold,
+    required double characterThreshold,
+  }) => {
+    'uri': entry.uri,
+    'pageId': entry.pageId,
+    'mimeType': entry.mimeType,
+    'dateModifiedMillis': entry.dateModifiedMillis,
+    'rotationDegrees': entry.rotationDegrees,
+    'isFlipped': entry.isFlipped,
+    'targetPixels': 448,
+    'threshold': threshold,
+    'characterThreshold': characterThreshold,
+  };
+
   static Future<Map<String, dynamic>> _inferEntry(
     AvesEntry entry, {
     required double extentDip,
@@ -179,26 +196,18 @@ class OnDeviceWd14Tagger {
     try {
       final result = await channel.invokeMapMethod<String, dynamic>(
         'inferEntry',
-        {
-          'uri': entry.uri,
-          'pageId': entry.pageId,
-          'mimeType': entry.mimeType,
-          'dateModifiedMillis': entry.dateModifiedMillis,
-          'rotationDegrees': entry.rotationDegrees,
-          'isFlipped': entry.isFlipped,
-          'targetPixels': 448,
-          'threshold': threshold,
-          'characterThreshold': characterThreshold,
-        },
+        _entryArguments(
+          entry,
+          threshold: threshold,
+          characterThreshold: characterThreshold,
+        ),
       );
       if (result != null) {
         if (result['ok'] != true) {
           throw AiTaggingException('${result['error'] ?? '手机模型推理失败'}');
         }
         final fetchMs = (result['fetchMs'] as num?)?.toInt() ?? 0;
-        if (fetchMs > 0) {
-          stats?.addThumbnail('native', fetchMs, 0);
-        }
+        if (fetchMs > 0) stats?.addThumbnail('native', fetchMs, 0);
         return result;
       }
     } on MissingPluginException {
@@ -220,13 +229,84 @@ class OnDeviceWd14Tagger {
     );
   }
 
-  /// Tags entries sequentially. The native handler decodes each thumbnail and
-  /// runs ONNX in one place, so no JPEG is encoded or sent over a channel.
+  static Future<List<Map<String, dynamic>>> _inferEntries(
+    List<AvesEntry> entries, {
+    required double extentDip,
+    required double threshold,
+    AiTaggingStats? stats,
+  }) async {
+    if (!_loaded && !await load()) {
+      throw const AiTaggingException('手机上的 WD14 模型还没有加载。');
+    }
+    try {
+      final result = await channel.invokeMapMethod<String, dynamic>(
+        'inferBatch',
+        {
+          'entries': [
+            for (final entry in entries)
+              _entryArguments(
+                entry,
+                threshold: threshold,
+                characterThreshold: characterReviewThreshold,
+              ),
+          ],
+          'threshold': threshold,
+          'characterThreshold': characterReviewThreshold,
+        },
+      );
+      if (result != null) {
+        if (result['ok'] != true) {
+          throw AiTaggingException('${result['error'] ?? '手机模型批量推理失败'}');
+        }
+        final rawResults = result['results'];
+        if (rawResults is! List || rawResults.length != entries.length) {
+          throw const AiTaggingException('手机模型返回的批量结果数量不正确');
+        }
+        final parsed = <Map<String, dynamic>>[];
+        for (final raw in rawResults) {
+          if (raw is! Map) {
+            parsed.add({'ok': false, 'error': '手机模型返回了无效结果'});
+            continue;
+          }
+          final item = Map<String, dynamic>.from(raw);
+          final fetchMs = (item['fetchMs'] as num?)?.toInt() ?? 0;
+          if (fetchMs > 0) stats?.addThumbnail('native', fetchMs, 0);
+          parsed.add(item);
+        }
+        return parsed;
+      }
+    } on MissingPluginException {
+      // Older native layers only expose the single-entry methods.
+    }
+
+    final fallback = <Map<String, dynamic>>[];
+    for (final entry in entries) {
+      try {
+        fallback.add(
+          await _inferEntry(
+            entry,
+            extentDip: extentDip,
+            threshold: threshold,
+            stats: stats,
+          ),
+        );
+      } catch (error) {
+        fallback.add({
+          'ok': false,
+          'error': AiTaggingService.describeError(error),
+        });
+      }
+    }
+    return fallback;
+  }
+
+  /// Tags entries in batches. Each native call receives up to [concurrency]
+  /// entries at once so thumbnail decoding can overlap ONNX inference.
   static Future<List<AiTaggingOutcome>> tag(
     List<AvesEntry> entries, {
     required double extentDip,
     required double threshold,
-    int concurrency = 4,
+    int concurrency = 8,
     int saveBatchSize = 16,
     AiTaggingStats? stats,
     bool Function()? isCancelled,
@@ -240,6 +320,7 @@ class OnDeviceWd14Tagger {
       throw const AiTaggingException('手机上的 WD14 模型还没有加载。');
     }
 
+    final inferenceBatchSize = concurrency.clamp(1, 16).toInt();
     final saveSize = saveBatchSize.clamp(4, 64);
     final saveBatch = <AiTaggingOutcome>[];
     Future<void>? saveInFlight;
@@ -248,8 +329,6 @@ class OnDeviceWd14Tagger {
         saveBatch.clear();
         return;
       }
-      // Let the previous database write continue while the next image is
-      // inferred, but never allow two writes to race each other.
       if (saveInFlight != null) await saveInFlight;
       if (saveBatch.isEmpty) return;
       final batch = List<AiTaggingOutcome>.of(saveBatch);
@@ -257,38 +336,41 @@ class OnDeviceWd14Tagger {
       saveInFlight = onOutcomes!(batch);
     }
 
-    for (var i = 0; i < images.length; i++) {
+    var cursor = 0;
+    while (cursor < images.length) {
       if (isCancelled?.call() ?? false) break;
-      final entry = images[i];
-      AiTaggingOutcome outcome;
-      try {
-        final raw = await _inferEntry(
-          entry,
-          extentDip: extentDip,
-          threshold: threshold,
-          stats: stats,
-        );
-        stats?.deviceMs += (raw['ms'] as num?)?.toInt() ?? 0;
-        stats?.deviceCount++;
-        outcome = outcomeFromRaw(entry.id, raw);
-      } catch (error) {
-        outcome = AiTaggingOutcome(
-          entryId: entry.id,
-          ok: false,
-          error: AiTaggingService.describeError(error),
-        );
+      final end = math.min(cursor + inferenceBatchSize, images.length);
+      final slice = images.sublist(cursor, end);
+      final raws = await _inferEntries(
+        slice,
+        extentDip: extentDip,
+        threshold: threshold,
+        stats: stats,
+      );
+      for (var index = 0; index < slice.length; index++) {
+        final entry = slice[index];
+        final raw = raws[index];
+        final AiTaggingOutcome outcome;
+        if (raw['ok'] == true) {
+          stats?.deviceMs += (raw['ms'] as num?)?.toInt() ?? 0;
+          stats?.deviceCount++;
+          outcome = outcomeFromRaw(entry.id, raw);
+        } else {
+          outcome = AiTaggingOutcome(
+            entryId: entry.id,
+            ok: false,
+            error: '${raw['error'] ?? '手机模型推理失败'}',
+          );
+        }
+        outcomes.add(outcome);
+        saveBatch.add(outcome);
+        if (saveBatch.length >= saveSize) await flushSave();
       }
-      outcomes.add(outcome);
-      saveBatch.add(outcome);
-      if (saveBatch.length >= saveSize) {
-        await flushSave();
-      }
-      onProgress?.call(i + 1, images.length);
+      cursor = end;
+      onProgress?.call(cursor, images.length);
     }
     await flushSave();
-    if (saveInFlight != null) {
-      await saveInFlight;
-    }
+    if (saveInFlight != null) await saveInFlight;
     return outcomes;
   }
 

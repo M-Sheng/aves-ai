@@ -47,87 +47,99 @@ void main() {
     );
   });
 
-  test(
-    'local tagging uses native thumbnail decoding without JPEG round trip',
-    () async {
-      var inferEntryCalls = 0;
-      var inferBytesCalls = 0;
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
-        call,
-      ) async {
-        switch (call.method) {
-          case 'unload':
-            return {'ok': true};
-          case 'load':
-            return {'ok': true, 'tags': 9083, 'backend': 'CPU'};
-          case 'inferEntry':
-            inferEntryCalls++;
-            expect(
-              call.arguments['uri'],
-              'content://media/external/images/media/7',
-            );
-            expect(call.arguments['mimeType'], 'image/jpeg');
-            return {
-              'ok': true,
-              'fetchMs': 12,
-              'ms': 34,
-              'characters': [],
-              'tags': [],
-              'ratings': {},
-            };
-          case 'infer':
-            inferBytesCalls++;
-            return {
-              'ok': false,
-              'error': 'legacy byte path should not be used',
-            };
-          default:
-            return null;
-        }
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(
-          OnDeviceWd14Tagger.channel,
-          null,
-        ),
-      );
-      await OnDeviceWd14Tagger.unload();
-      final entry = AvesEntry(
-        id: 7,
-        uri: 'content://media/external/images/media/7',
-        path: '/storage/emulated/0/DCIM/photo.jpg',
-        contentId: 7,
-        pageId: null,
-        sourceMimeType: 'image/jpeg',
-        width: 1080,
-        height: 1920,
-        sourceRotationDegrees: 0,
-        sizeBytes: 1024,
-        sourceTitle: 'photo',
-        dateAddedSecs: 7,
-        dateModifiedMillis: 7,
-        sourceDateTakenMillis: 7,
-        durationMillis: null,
-        trashed: false,
-        origin: 0,
-      );
-      final stats = AiTaggingStats();
+  test('local tagging sends several entries in one native batch', () async {
+    var batchCalls = 0;
+    var singleEntryCalls = 0;
+    var inferBytesCalls = 0;
+    final batchSizes = <int>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
+      call,
+    ) async {
+      switch (call.method) {
+        case 'unload':
+          return {'ok': true};
+        case 'load':
+          return {'ok': true, 'tags': 9083, 'backend': 'CPU'};
+        case 'inferBatch':
+          batchCalls++;
+          final entries = call.arguments['entries'] as List;
+          batchSizes.add(entries.length);
+          final first = Map<String, dynamic>.from(entries.first as Map);
+          expect(
+            first['uri'],
+            'content://media/external/images/media/${100 + (batchCalls - 1) * 8}',
+          );
+          expect(first['mimeType'], 'image/jpeg');
+          return {
+            'ok': true,
+            'results': [
+              for (var i = 0; i < entries.length; i++)
+                {
+                  'ok': true,
+                  'fetchMs': 12,
+                  'ms': 34,
+                  'characters': [],
+                  'tags': [],
+                  'ratings': {},
+                },
+            ],
+          };
+        case 'inferEntry':
+          singleEntryCalls++;
+          return {'ok': false, 'error': 'expected batched native call'};
+        case 'infer':
+          inferBytesCalls++;
+          return {'ok': false, 'error': 'legacy byte path should not be used'};
+        default:
+          return null;
+      }
+    });
+    addTearDown(
+      () =>
+          messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, null),
+    );
+    await OnDeviceWd14Tagger.unload();
+    AvesEntry entry(int id) => AvesEntry(
+      id: id,
+      uri: 'content://media/external/images/media/$id',
+      path: '/storage/emulated/0/DCIM/photo_$id.jpg',
+      contentId: id,
+      pageId: null,
+      sourceMimeType: 'image/jpeg',
+      width: 1080,
+      height: 1920,
+      sourceRotationDegrees: 0,
+      sizeBytes: 1024,
+      sourceTitle: 'photo_$id',
+      dateAddedSecs: id,
+      dateModifiedMillis: id,
+      sourceDateTakenMillis: id,
+      durationMillis: null,
+      trashed: false,
+      origin: 0,
+    );
+    final entries = List.generate(20, (index) => entry(100 + index));
+    final stats = AiTaggingStats();
 
-      final outcomes = await OnDeviceWd14Tagger.tag(
-        [entry],
-        extentDip: 448,
-        threshold: 0.35,
-        stats: stats,
-      );
+    final outcomes = await OnDeviceWd14Tagger.tag(
+      entries,
+      extentDip: 448,
+      threshold: 0.35,
+      concurrency: 8,
+      saveBatchSize: 4,
+      stats: stats,
+    );
 
-      expect(inferEntryCalls, 1);
-      expect(inferBytesCalls, 0);
-      expect(outcomes.single.ok, isTrue);
-      expect(stats.deviceMs, 34);
-      expect(stats.thumbMs, 12);
-      expect(stats.thumbMethods['native'], 1);
-    },
-  );
+    expect(batchCalls, 3);
+    expect(batchSizes, [8, 8, 4]);
+    expect(singleEntryCalls, 0);
+    expect(inferBytesCalls, 0);
+    expect(outcomes, hasLength(20));
+    expect(outcomes.every((outcome) => outcome.ok), isTrue);
+    expect(stats.deviceMs, 34 * 20);
+    expect(stats.thumbMs, 12 * 20);
+    expect(stats.thumbMethods['native'], 20);
+  });
 }
