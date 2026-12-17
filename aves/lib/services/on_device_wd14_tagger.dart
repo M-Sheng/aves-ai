@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:aves/model/entry/entry.dart';
 import 'package:aves/model/entry/extensions/props.dart';
 import 'package:aves/services/ai_tagging_service.dart';
+import 'package:aves/services/parallel_download.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 
 /// WD14 inference on the phone.
 ///
@@ -139,81 +139,12 @@ class OnDeviceWd14Tagger {
     File dest,
     int expectedBytes,
     void Function(double progress) onProgress,
-  ) async {
-    final client = http.Client();
-    final part = File('${dest.path}.part');
-    try {
-      var already = part.existsSync() ? part.lengthSync() : 0;
-      if (already > expectedBytes) {
-        part.deleteSync();
-        already = 0;
-      }
-      if (already == expectedBytes) {
-        if (dest.existsSync()) dest.deleteSync();
-        part.renameSync(dest.path);
-        onProgress(1);
-        return;
-      }
-
-      final request = http.Request('GET', Uri.parse(url));
-      request.headers['User-Agent'] = 'Albumcat-AI/1.16 Android';
-      request.headers['Accept'] = 'application/octet-stream';
-      if (already > 0) {
-        request.headers['Range'] = 'bytes=$already-';
-      }
-      final response = await client
-          .send(request)
-          .timeout(const Duration(seconds: 60));
-      final contentType = response.headers['content-type'] ?? '';
-      if (contentType.contains('text/html')) {
-        throw const AiTaggingException('下载地址返回了网页而不是模型文件');
-      }
-      if (response.statusCode == 416 && already == expectedBytes) {
-        if (dest.existsSync()) dest.deleteSync();
-        part.renameSync(dest.path);
-        onProgress(1);
-        return;
-      }
-      if (response.statusCode != 200 && response.statusCode != 206) {
-        throw AiTaggingException(
-          '下载 ${dest.uri.pathSegments.last} 失败：HTTP ${response.statusCode}',
-        );
-      }
-
-      final resumed = response.statusCode == 206 && already > 0;
-      if (!resumed) already = 0;
-      final total = expectedBytes > 0
-          ? expectedBytes
-          : (response.contentLength ?? 0) + already;
-      var done = already;
-      final sink = part.openWrite(
-        mode: resumed ? FileMode.append : FileMode.write,
-      );
-      try {
-        await for (final chunk in response.stream.timeout(
-          const Duration(seconds: 90),
-        )) {
-          sink.add(chunk);
-          done += chunk.length;
-          if (total > 0) {
-            onProgress((done / total).clamp(0.0, 1.0).toDouble());
-          }
-        }
-      } finally {
-        await sink.flush();
-        await sink.close();
-      }
-      final size = part.lengthSync();
-      if (expectedBytes > 0 && size != expectedBytes) {
-        throw AiTaggingException('下载不完整：$size / $expectedBytes 字节');
-      }
-      if (dest.existsSync()) dest.deleteSync();
-      part.renameSync(dest.path);
-      onProgress(1);
-    } finally {
-      client.close();
-    }
-  }
+  ) => ParallelDownload.fetch(
+    uri: Uri.parse(url),
+    dest: dest,
+    expectedBytes: expectedBytes,
+    onProgress: onProgress,
+  );
 
   static Future<Map<String, dynamic>> _infer(
     Uint8List image, {
@@ -259,7 +190,9 @@ class OnDeviceWd14Tagger {
     Future<(Uint8List, String)?> fetch(int index) =>
         AiTaggingService.thumbnailBytes(images[index], extentDip, stats);
 
-    final workers = concurrency.clamp(1, 8);
+    final cores = Platform.numberOfProcessors;
+    final maxWorkers = cores >= 8 ? 4 : (cores >= 4 ? 2 : 1);
+    final workers = concurrency.clamp(1, maxWorkers);
     final saveSize = saveBatchSize.clamp(4, 64);
     final pending = <Future<(Uint8List, String)?>>[];
     var nextToFetch = 0;

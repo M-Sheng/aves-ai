@@ -10,7 +10,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -157,7 +156,16 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         }
 
         val ortEnvironment = OrtEnvironment.getEnvironment()
-        val (loadedSession, backend) = createSession(ortEnvironment, modelFile)
+        val options = OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(max(1, Runtime.getRuntime().availableProcessors().coerceAtMost(4)))
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        }
+        val loadedSession = try {
+            ortEnvironment.createSession(modelFile.absolutePath, options)
+        } finally {
+            options.close()
+        }
+        val backend = "CPU"
         val loadedInput = loadedSession.inputNames.firstOrNull()
             ?: throw IllegalArgumentException("模型没有输入")
         val loadedOutput = loadedSession.outputNames.firstOrNull()
@@ -184,56 +192,6 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             "tags" to tagNames.size,
             "backend" to backend,
         )
-    }
-
-    private fun createSession(ortEnvironment: OrtEnvironment, modelFile: File): Pair<OrtSession, String> {
-        val attempts = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) add("NNAPI")
-            add("CPU")
-        }
-        var lastError: Throwable? = null
-        for (backend in attempts) {
-            try {
-                val loaded = createSessionForBackend(ortEnvironment, modelFile, backend)
-                Log.i(TAG, "WD14 session created with $backend")
-                return loaded to backend
-            } catch (t: Throwable) {
-                lastError = t
-                Log.w(TAG, "$backend session unavailable; trying next backend", t)
-            }
-        }
-        throw IllegalStateException("没有可用的 ONNX 执行后端", lastError)
-    }
-
-    private fun createSessionForBackend(
-        ortEnvironment: OrtEnvironment,
-        modelFile: File,
-        backend: String,
-    ): OrtSession {
-        val options = OrtSession.SessionOptions()
-        val cores = Runtime.getRuntime().availableProcessors()
-        val threads = min(6, max(2, cores - 1))
-        try {
-            options.setIntraOpNumThreads(threads)
-            options.setInterOpNumThreads(1)
-            options.setMemoryPatternOptimization(true)
-            options.setCPUArenaAllocator(true)
-            options.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
-            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            when (backend) {
-                "NNAPI" -> {
-                    check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-                    options.addNnapi()
-                }
-            }
-            return ortEnvironment.createSession(modelFile.absolutePath, options)
-        } finally {
-            try {
-                options.close()
-            } catch (t: Throwable) {
-                Log.w(TAG, "session options close failed", t)
-            }
-        }
     }
 
     private fun unload() {
