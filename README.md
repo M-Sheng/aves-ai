@@ -31,13 +31,13 @@
 
 ## 真实界面
 
-以下均来自当前版本的手机界面。为保护隐私，部分缩略图做了局部马赛克处理，分类与筛选结果保持真实。
+以下均来自当前版本的手机界面，使用最新未遮挡图库截图展示真实分类与筛选效果。
 
 <table>
   <tr>
     <td align="center" width="33%">
       <a href="docs/evidence/tag-library.jpg"><img src="docs/evidence/tag-library.jpg" alt="标签库按角色聚合" width="100%" /></a><br />
-      <sub>标签库：角色标签自动聚合与数量统计</sub>
+      <sub>整体展示：最新标签库页面（角色自动聚合与数量统计）</sub>
     </td>
     <td align="center" width="33%">
       <a href="docs/evidence/character-filter.jpg"><img src="docs/evidence/character-filter.jpg" alt="按角色筛选媒体集" width="100%" /></a><br />
