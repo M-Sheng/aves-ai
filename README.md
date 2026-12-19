@@ -1,9 +1,10 @@
 # Aves AI
 
-**在 Android 手机本地完成动漫图片自动打标：不传原图、不依赖电脑，模型下载一次后即可离线整理图库。**
+**二次元美图人物分类工具：提供相互独立的 Android 手机版与 Windows 电脑版，原图不上传，在本地识别人物并整理图库。**
 
 [![Latest release](https://img.shields.io/github/v/release/M-Sheng/aves-ai?display_name=tag&sort=semver&label=release)](https://github.com/M-Sheng/aves-ai/releases/latest)
 ![Android](https://img.shields.io/badge/platform-Android-3ddc84?logo=android&logoColor=white)
+![Windows](https://img.shields.io/badge/platform-Windows-0078d4?logo=windows&logoColor=white)
 ![Model](https://img.shields.io/badge/model-WD14%20ConvNeXt%20v3%20INT8-ff69b4)
 ![License](https://img.shields.io/badge/license-MIT%20%2B%20BSD--3--Clause-blue)
 
@@ -18,6 +19,17 @@
 本项目是在最初的开源项目 [wd14_albumcat](https://github.com/Shuul0707/wd14_albumcat) 基础上进行的 Android 移动端重构与持续优化，并非原样搬运旧项目。
 
 旧方案主要依靠电脑或局域网服务配合打标；当前版本把模型下载、手机本机批量推理、角色筛选、标签中英文切换和标签管理整合进 App，围绕“手机相册里已经有几千张二次元图片”这一实际场景重新设计。此页面的功能说明、性能参数与界面截图均按当前仓库版本重新整理。
+
+## 电脑独立版：Aves AI Desktop
+
+仓库同时提供一个完全独立的 Windows 电脑版 [desktop/](desktop/README.md)。它不复用 Android 代码或手机端数据库，也不需要 ADB、局域网配对或原 `wd14_albumcat` 电脑端脚本：
+
+- 独立本机界面、SQLite 图库与缩略图缓存，只监听 `127.0.0.1`
+- 自带 256px ConvNeXt 本机模型与 10,861 个标签，支持中文角色名、按角色筛选和手动标签维护
+- 内置 Python 运行时与 106 MB 模型的 Windows 便携包（解压即用，无需安装 Python）：
+  [下载 AvesAIDesktop-1.0.0-win64.zip](https://github.com/M-Sheng/aves-ai/releases/download/desktop-v1.0.0/AvesAIDesktop-1.0.0-win64.zip)
+
+电脑版与手机版独立构建、独立保存数据，也使用独立的 Release 标签发布。详细使用方法见 [desktop/README.md](desktop/README.md)。
 
 ## 当前版本能做什么
 

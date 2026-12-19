@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light" />
+  <title>Aves AI Desktop · 二次元美图自动识别人物分类</title>
+  <link rel="icon" href="/static/logo.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <svg class="svg-sprite" aria-hidden="true">
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h4l2 2h6a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-9Z"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3 1.4 4.1L17.5 8.5l-4.1 1.4L12 14l-1.4-4.1-4.1-1.4 4.1-1.4L12 3Zm6.5 10 .8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2ZM5.5 14l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9.9-2.4Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/><path d="m19.1 13.7 1.4 1.1-1.7 3-1.8-.6a7.8 7.8 0 0 1-1.7 1l-.3 1.9h-3.5l-.3-1.9a7.8 7.8 0 0 1-1.7-1l-1.8.6-1.7-3 1.4-1.1a7.5 7.5 0 0 1 0-2l-1.4-1.1 1.7-3 1.8.6a7.8 7.8 0 0 1 1.7-1l.3-1.9h3.5l.3 1.9a7.8 7.8 0 0 1 1.7 1l1.8-.6 1.7 3-1.4 1.1a7.5 7.5 0 0 1 0 2Z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5-10-6.5Z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.5"/><path d="m5.5 17 4.5-4 3.2 2.7 2.5-2.3 3.3 3.6"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.2"/><path d="M5.5 19.5c.6-3.3 3-5 6.5-5s5.9 1.7 6.5 5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19 8.5V4m0 0h-4.5M19 4l-3.2 3.2A7.5 7.5 0 1 0 19.3 14"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M9 7V4.8h6V7m-8 0 .7 12h8.6L17 7M10 10.5v5m4-5v5"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="m5 16.8-.7 3.2 3.2-.7L19 7.8 16.2 5 5 16.8ZM14.7 6.5l2.8 2.8"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.2 4.2L19 7"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M4 18.5 6.5 9h14L18 18.5H4ZM6.5 9V6.8A1.8 1.8 0 0 1 8.3 5h4l1.7 2h4.2A1.8 1.8 0 0 1 20 8.8V11"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19.5h14"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8M7.2 6.8a7 7 0 1 0 9.6 0"/></symbol>
+  </svg>
+
+  <div id="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Aves AI Desktop">
+        <img src="/static/logo.svg" alt="" class="brand-logo" />
+        <span class="brand-text">
+          <span class="brand-title">Aves AI <b>Desktop</b></span>
+          <span class="brand-subtitle">二次元美图 · 本机人物分类</span>
+        </span>
+      </a>
+      <div class="topbar-actions">
+        <button id="lang-toggle" class="lang-toggle" type="button" title="切换角色标签中英文显示" aria-label="切换角色标签中英文显示">
+          <span data-lang="zh" class="active">中</span><span data-lang="en">EN</span>
+        </button>
+        <button id="settings-btn" class="top-btn" type="button"><svg class="icon"><use href="#i-settings"/></svg><span>设置</span></button>
+        <button id="quit-btn" class="top-btn subtle" type="button"><svg class="icon"><use href="#i-power"/></svg><span>退出</span></button>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div class="hero-main">
+        <div class="hero-copy">
+          <h1><span>二次元美图</span><em>自动识别人物分类</em></h1>
+          <p id="hero-subtitle">把电脑里的图库打开，Aves AI 会在本机识别人物并按角色归类，不上传、不改原图。</p>
+        </div>
+        <div class="hero-actions">
+          <button id="open-library-btn" class="btn btn-yellow" type="button"><svg class="icon"><use href="#i-folder"/></svg><span>选择文件夹</span></button>
+          <button id="start-job-btn" class="btn btn-primary" type="button"><svg class="icon"><use href="#i-sparkles"/></svg><span>开始识别</span></button>
+        </div>
+      </div>
+      <div class="hero-stats">
+        <div class="stat"><span>图库图片</span><strong id="stat-total">0</strong></div>
+        <div class="stat"><span>已分类</span><strong id="stat-tagged">0</strong></div>
+        <div class="stat"><span>识别人物</span><strong id="stat-characters">0</strong></div>
+        <div class="stat stat-model"><span>本机模型</span><strong id="stat-model">检查中</strong><small>WD14 ConvNeXt v3 · 256p</small></div>
+      </div>
+    </section>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <section class="side-section">
+          <div class="section-head"><h2>当前图库</h2><button id="add-library-small" class="text-btn" type="button">+ 添加</button></div>
+          <div id="library-list" class="library-list"></div>
+          <div id="library-actions" class="library-actions hidden">
+            <button id="rescan-btn" class="side-action" type="button"><svg class="icon"><use href="#i-refresh"/></svg>重新扫描</button>
+            <button id="delete-library-btn" class="side-action danger" type="button"><svg class="icon"><use href="#i-trash"/></svg>移除图库</button>
+          </div>
+        </section>
+
+        <section class="side-section character-section">
+          <div class="section-head"><h2>人物分类</h2><span id="character-count-badge" class="count-badge">0</span></div>
+          <div class="side-search"><svg class="icon"><use href="#i-search"/></svg><input id="sidebar-character-search" type="search" placeholder="查找角色" /></div>
+          <div id="character-list" class="character-list"></div>
+        </section>
+
+        <section id="model-card" class="model-card">
+          <div class="model-line"><span id="model-dot" class="status-dot"></span><strong id="model-card-title">检查本机模型</strong></div>
+          <p id="model-card-desc">WD14 ConvNeXt v3 QUInt8 · 本机离线</p>
+          <button id="model-settings-btn" class="model-card-btn" type="button">模型与识别设置</button>
+        </section>
+      </aside>
+
+      <main class="content">
+        <div class="toolbar">
+          <div class="search-box">
+            <svg class="icon"><use href="#i-search"/></svg>
+            <input id="search-input" type="search" placeholder="搜索角色、作品、文件名或标签，如 古明地觉" autocomplete="off" />
+          </div>
+          <div class="toolbar-row">
+            <div id="active-character-chip" class="filter-chip hidden">
+              <span>角色</span><strong id="active-character-name"></strong>
+              <button id="clear-character-btn" type="button" aria-label="清除角色筛选"><svg class="icon"><use href="#i-close"/></svg></button>
+            </div>
+            <div id="status-filter" class="segmented" role="group" aria-label="分类状态筛选">
+              <button type="button" data-status="all" class="active">全部</button>
+              <button type="button" data-status="tagged">已分类</button>
+              <button type="button" data-status="untagged">未分类</button>
+            </div>
+            <select id="sort-select" class="sort-select" aria-label="排序方式">
+              <option value="mtime">最近修改</option>
+              <option value="name">文件名</option>
+              <option value="tagged">最新识别</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="selection-bar" class="selection-bar hidden">
+          <span>已选择 <strong id="selection-count">0</strong> 张美图</span>
+          <div class="selection-actions">
+            <button id="bulk-tag-btn" class="btn-small" type="button"><svg class="icon"><use href="#i-edit"/></svg>给选中图片添加标签</button>
+            <button id="clear-selection-btn" class="btn-ghost-small" type="button">取消选择</button>
+          </div>
+        </div>
+
+        <div id="gallery-status" class="gallery-status"></div>
+        <div id="gallery" class="gallery" aria-live="polite"></div>
+
+        <div id="gallery-empty" class="empty-state hidden">
+          <div class="empty-art"><svg viewBox="0 0 180 140" aria-hidden="true"><rect x="25" y="24" width="92" height="92" rx="18" class="art-back"/><rect x="57" y="15" width="98" height="98" rx="20" class="art-card"/><circle cx="86" cy="48" r="11" class="art-sun"/><path d="m70 93 24-27 17 17 15-14 17 20" class="art-hill"/><path d="m137 66 4 10 10 4-10 4-4 10-4-10-10-4 10-4 4-10Z" class="art-star"/></svg></div>
+          <h2 id="empty-title">把电脑里的二次元美图整理成角色图库</h2>
+          <p id="empty-text">选择一个美图文件夹，Aves AI 会在本机识别人物并按角色分类。不会上传，也不会修改原图。</p>
+          <button id="empty-open-btn" class="btn btn-primary" type="button"><svg class="icon"><use href="#i-folder"/></svg>选择美图文件夹</button>
+        </div>
+
+        <div class="load-more-wrap"><button id="load-more-btn" class="btn btn-secondary hidden" type="button">加载更多</button></div>
+      </main>
+    </div>
+
+    <div id="job-dock" class="job-dock hidden" role="status" aria-live="polite">
+      <div class="job-head">
+        <div class="job-title-wrap"><span class="job-spinner"></span><strong id="job-title">正在识别人物分类</strong><span id="job-percent">0%</span></div>
+        <button id="job-stop-btn" class="job-stop" type="button"><svg class="icon"><use href="#i-stop"/></svg>停止</button>
+      </div>
+      <div class="job-progress"><div id="job-progress-bar" class="job-progress-bar"></div></div>
+      <div class="job-meta"><span id="job-stats">准备中…</span><span id="job-current"></span></div>
+    </div>
+  </div>
+
+  <div id="library-modal" class="modal-layer hidden" role="dialog" aria-modal="true" aria-labelledby="library-modal-title">
+    <div class="modal-card modal-small">
+      <button class="modal-close" data-close="library-modal" type="button" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button>
+      <h2 id="library-modal-title">打开二次元美图文件夹</h2>
+      <p class="modal-lead">Aves AI 会递归扫描该文件夹中的图片，只读取缩略图并在本机保存分类结果。</p>
+      <label class="field-label" for="library-path-input">文件夹路径</label>
+      <div class="path-row"><input id="library-path-input" type="text" placeholder="例如 D:\\Pictures\\二次元美图" autocomplete="off" /><button id="browse-folder-btn" class="btn-small" type="button"><svg class="icon"><use href="#i-folder-open"/></svg>浏览</button></div>
+      <p class="helper">支持 JPG、PNG、WebP、BMP、GIF、TIFF、AVIF。原图不会被移动或改写。</p>
+      <div class="modal-footer"><button class="btn btn-secondary" data-close="library-modal" type="button">取消</button><button id="open-library-submit" class="btn btn-primary" type="button"><svg class="icon"><use href="#i-sparkles"/></svg>扫描并打开</button></div>
+    </div>
+  </div>
+
+  <div id="settings-modal" class="modal-layer hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card settings-card">
+      <button class="modal-close" data-close="settings-modal" type="button" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button>
+      <div class="modal-title-row"><div><span class="modal-kicker">本机设置</span><h2 id="settings-title">模型与角色识别</h2></div><span id="settings-save-status" class="save-status">自动保存</span></div>
+      <div class="settings-grid">
+        <section class="settings-section model-panel">
+          <h3>本机模型</h3>
+          <div class="model-status-box"><span id="settings-model-dot" class="status-dot"></span><div><strong id="settings-model-title">检查中</strong><p id="settings-model-detail">WD14 ConvNeXt v3 QUInt8 · 10,861 个标签</p></div></div>
+          <div id="model-progress-wrap" class="model-progress-wrap hidden"><div class="model-progress"><div id="model-progress-bar"></div></div><span id="model-progress-text">连接模型源…</span></div>
+          <button id="install-model-btn" class="btn btn-primary hidden" type="button"><svg class="icon"><use href="#i-download"/></svg><span>下载本机模型（约 106 MB）</span></button>
+          <p class="helper">当前电脑版采用 256px INT8 模型。首次安装后即可完全断网运行，照片不会离开本机。</p>
+        </section>
+
+        <section class="settings-section">
+          <h3>识别策略</h3>
+          <div class="form-grid">
+            <label class="field"><span>批量大小</span><select id="setting-batch-size"><option value="1">1 张</option><option value="2">2 张</option><option value="4">4 张</option><option value="8">8 张</option><option value="16">16 张</option></select></label>
+            <label class="field"><span>CPU 线程数</span><input id="setting-threads" type="number" min="1" max="32" step="1" /></label>
+            <label class="field"><span>角色判定阈值 <output id="char-threshold-output">0.70</output></span><input id="setting-char-threshold" type="range" min="0.5" max="0.95" step="0.05" /></label>
+            <label class="field"><span>普通标签阈值 <output id="general-threshold-output">0.35</output></span><input id="setting-general-threshold" type="range" min="0.1" max="0.9" step="0.05" /></label>
+            <label class="field"><span>每张最多人物数</span><select id="setting-max-chars"><option value="1">1 个</option><option value="2">2 个</option><option value="3">3 个</option><option value="5">5 个</option></select></label>
+          </div>
+          <label class="check-row"><input id="setting-skip-tagged" type="checkbox" /><span><strong>跳过已经识别过的图片</strong><small>只处理新导入或清空过 AI 结果的图片</small></span></label>
+          <label class="check-row"><input id="setting-only-chars" type="checkbox" /><span><strong>只保存人物与作品分类</strong><small>不保存普通场景、服饰标签，结果更干净</small></span></label>
+        </section>
+
+        <section class="settings-section danger-zone">
+          <h3>数据管理</h3>
+          <p>分类结果保存在电脑本机的 SQLite 数据库；清理操作不会删除图片文件。</p>
+          <button id="clear-library-ai-btn" class="btn btn-danger-outline" type="button"><svg class="icon"><use href="#i-trash"/></svg>清空当前图库的全部 AI 分类</button>
+          <p id="settings-data-path" class="helper"></p>
+        </section>
+      </div>
+      <div class="modal-footer"><button class="btn btn-primary" data-close="settings-modal" type="button">完成</button></div>
+    </div>
+  </div>
+
+  <div id="detail-modal" class="modal-layer hidden" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+    <div class="modal-card detail-card">
+      <button class="modal-close detail-close" data-close="detail-modal" type="button" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button>
+      <div class="detail-layout">
+        <div class="detail-media">
+          <div class="detail-image-wrap"><img id="detail-preview" alt="图片预览" /></div>
+          <div class="detail-filebar"><div class="detail-fileinfo"><strong id="detail-name"></strong><span id="detail-path"></span></div><button id="detail-reveal-btn" class="btn-small" type="button"><svg class="icon"><use href="#i-folder-open"/></svg>在文件夹中显示</button></div>
+          <div id="detail-meta" class="detail-meta"></div>
+        </div>
+        <div class="detail-panel">
+          <div class="detail-head"><div><span class="modal-kicker">人物分类结果</span><h2 id="detail-title">图片详情</h2></div><button id="detail-clear-ai-btn" class="btn-ghost-danger" type="button"><svg class="icon"><use href="#i-trash"/></svg>清空 AI 分类</button></div>
+          <div class="detail-scroll">
+            <section class="tag-block"><div class="tag-block-head"><h3>识别人物</h3><span id="detail-review-count" class="review-hint"></span></div><div id="detail-characters" class="tag-list"></div><div id="detail-review-wrap" class="review-wrap hidden"><h4>待确认候选</h4><div id="detail-review" class="tag-list"></div></div></section>
+            <section id="detail-taxonomy-block" class="tag-block"><h3>作品与分级</h3><div id="detail-taxonomy" class="tag-list"></div></section>
+            <section class="tag-block"><div class="tag-block-head"><h3>普通标签</h3><span id="detail-general-count" class="tag-count"></span></div><div id="detail-general" class="tag-list"></div></section>
+            <section class="manual-add-block"><h3>手动补充标签</h3><div class="manual-input-row"><input id="detail-manual-input" type="text" placeholder="如：角色|初音未来；可爱；twintails" /><button id="detail-manual-add" class="btn-small" type="button">添加</button></div><p class="helper">支持“角色|中文名 / English”“作品|系列”和普通标签；只影响这张图片。</p></section>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="bulk-modal" class="modal-layer hidden" role="dialog" aria-modal="true" aria-labelledby="bulk-title">
+    <div class="modal-card modal-small">
+      <button class="modal-close" data-close="bulk-modal" type="button" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button>
+      <h2 id="bulk-title">给选中图片添加标签</h2>
+      <p class="modal-lead">将标签添加到选中的 <strong id="bulk-count">0</strong> 张图片，不会改动原图。</p>
+      <label class="field-label" for="bulk-tag-input">标签</label>
+      <input id="bulk-tag-input" type="text" placeholder="例如：角色|初音未来；可爱；twintails" />
+      <p class="helper">支持中英文逗号、分号或换行分隔。</p>
+      <div class="modal-footer"><button class="btn btn-secondary" data-close="bulk-modal" type="button">取消</button><button id="bulk-tag-submit" class="btn btn-primary" type="button">添加标签</button></div>
+    </div>
+  </div>
+
+  <div id="input-modal" class="modal-layer hidden" role="dialog" aria-modal="true" aria-labelledby="input-modal-title">
+    <div class="modal-card modal-small">
+      <button class="modal-close" data-close="input-modal" type="button" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button>
+      <h2 id="input-modal-title">修改标签</h2>
+      <p id="input-modal-help" class="modal-lead"></p>
+      <label class="field-label" for="input-modal-field">标签名</label>
+      <input id="input-modal-field" type="text" placeholder="角色|初音未来；可爱；twintails" />
+      <div class="modal-footer"><button class="btn btn-secondary" data-close="input-modal" type="button">取消</button><button id="input-modal-save" class="btn btn-primary" type="button">保存</button></div>
+    </div>
+  </div>
+
+  <div id="confirm-modal" class="modal-layer hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal-card modal-small">
+      <button class="modal-close" data-close="confirm-modal" type="button" aria-label="关闭"><svg class="icon"><use href="#i-close"/></svg></button>
+      <h2 id="confirm-title">确认操作</h2>
+      <p id="confirm-message" class="modal-lead"></p>
+      <div class="modal-footer"><button id="confirm-cancel" class="btn btn-secondary" type="button">取消</button><button id="confirm-ok" class="btn btn-danger" type="button">确认</button></div>
+    </div>
+  </div>
+
+  <div id="loading-overlay" class="loading-overlay hidden"><div class="spinner"></div><p id="loading-text">正在扫描文件夹…</p></div>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+# Aves AI Desktop runtime dependencies (PC only).
+numpy>=1.26
+pillow>=10.0
+onnxruntime>=1.20

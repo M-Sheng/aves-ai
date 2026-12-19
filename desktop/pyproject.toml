@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aves-ai-desktop"
+version = "1.0.0"
+description = "Standalone PC-only anime character classifier and local image organizer"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy>=1.26",
+  "pillow>=10.0",
+  "onnxruntime>=1.20",
+]
+
+[project.scripts]
+aves-desktop = "aves_desktop.__main__:main"
+
+[tool.setuptools]
+package-dir = { "" = "." }
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["aves_desktop*"]
+
+[tool.setuptools.package-data]
+aves_desktop = ["data/*"]
