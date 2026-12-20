@@ -44,7 +44,7 @@ New-Item -ItemType Directory -Force -Path $outputs | Out-Null
 $portable = Join-Path $outputs 'AvesAIDesktop-win64'
 if (Test-Path -LiteralPath $portable) { Remove-Item -LiteralPath $portable -Recurse -Force }
 Copy-Item -LiteralPath $appDir -Destination $portable -Recurse -Force
-$zip = Join-Path $outputs 'AvesAIDesktop-1.0.0-win64.zip'
+$zip = Join-Path $outputs 'AvesAIDesktop-1.0.1-win64.zip'
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 Compress-Archive -Path (Join-Path $portable '*') -DestinationPath $zip -CompressionLevel Optimal
 

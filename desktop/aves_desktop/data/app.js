@@ -744,7 +744,16 @@
     }
   }
 
+  let folderPickerBusy = false;
+
   async function chooseFolderAndOpen() {
+    if (folderPickerBusy) return;
+    const button = $("browse-folder-btn");
+    const originalMarkup = button.innerHTML;
+    folderPickerBusy = true;
+    button.disabled = true;
+    button.textContent = "请选择文件夹…";
+    showToast("已打开系统文件夹选择窗口；如果没看到，请查看任务栏或按 Alt+Tab", "success", 3200);
     try {
       const data = await api("/api/dialog/choose-folder", { method: "POST", body: {} });
       if (data.path) {
@@ -753,6 +762,10 @@
       }
     } catch (error) {
       showToast(error.message, "error");
+    } finally {
+      folderPickerBusy = false;
+      button.disabled = false;
+      button.innerHTML = originalMarkup;
     }
   }
 

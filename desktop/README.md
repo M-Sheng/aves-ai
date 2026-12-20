@@ -17,7 +17,7 @@
 
 ## 直接运行（电脑独立版）
 
-Windows 便携包（约 144 MB，已内置模型和运行环境）：[下载 AvesAIDesktop-1.0.0-win64.zip](https://github.com/M-Sheng/aves-ai/releases/download/desktop-v1.0.0/AvesAIDesktop-1.0.0-win64.zip)
+Windows 便携包（约 144 MB，已内置模型和运行环境）：[下载 AvesAIDesktop-1.0.1-win64.zip](https://github.com/M-Sheng/aves-ai/releases/download/desktop-v1.0.1/AvesAIDesktop-1.0.1-win64.zip)
 
 发布包（解压即用）包含：
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aves-ai-desktop"
-version = "1.0.0"
+version = "1.0.1"
 description = "Standalone PC-only anime character classifier and local image organizer"
 readme = "README.md"
 requires-python = ">=3.11"

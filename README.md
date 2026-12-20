@@ -27,7 +27,7 @@
 - 独立本机界面、SQLite 图库与缩略图缓存，只监听 `127.0.0.1`
 - 自带 256px ConvNeXt 本机模型与 10,861 个标签，支持中文角色名、按角色筛选和手动标签维护
 - 内置 Python 运行时与 106 MB 模型的 Windows 便携包（解压即用，无需安装 Python）：
-  [下载 AvesAIDesktop-1.0.0-win64.zip](https://github.com/M-Sheng/aves-ai/releases/download/desktop-v1.0.0/AvesAIDesktop-1.0.0-win64.zip)
+  [下载 AvesAIDesktop-1.0.1-win64.zip](https://github.com/M-Sheng/aves-ai/releases/download/desktop-v1.0.1/AvesAIDesktop-1.0.1-win64.zip)
 
 电脑版与手机版独立构建、独立保存数据，也使用独立的 Release 标签发布。详细使用方法见 [desktop/README.md](desktop/README.md)。
 

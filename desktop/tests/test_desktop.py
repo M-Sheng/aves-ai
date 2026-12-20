@@ -5,6 +5,7 @@ import json
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -16,6 +17,7 @@ if str(DESKTOP_DIR) not in sys.path:
     sys.path.insert(0, str(DESKTOP_DIR))
 
 from aves_desktop.app import DesktopApp, create_server, session_url
+from aves_desktop.dialogs import FolderDialogError
 from aves_desktop.image_cache import ImageCache
 from aves_desktop.scanner import scan_folder
 from aves_desktop.store import LibraryStore
@@ -105,6 +107,53 @@ def test_preprocess_shape() -> None:
     tensor = preprocess_image(Image.new("RGBA", (600, 300), (100, 120, 140, 128)))
     assert tensor.shape == (256, 256, 3)
     assert tensor.dtype == "float32"
+
+
+def test_folder_picker_api_returns_path_and_visible_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import aves_desktop.app as app_module
+
+    app = DesktopApp(data_dir=tmp_path / "data", model_dir=tmp_path / "models")
+    server = create_server(app, port=0)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True
+    )
+    thread.start()
+    base = f"http://127.0.0.1:{app.port}"
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def choose_folder() -> dict:
+        request = urllib.request.Request(
+            base + "/api/dialog/choose-folder",
+            data=b"{}",
+            method="POST",
+            headers={"Content-Type": "application/json", "X-Aves-Client": "desktop"},
+        )
+        with opener.open(request, timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    expected = str(tmp_path / "二次元美图")
+    try:
+        with opener.open(session_url(app), timeout=10) as response:
+            response.read()
+        monkeypatch.setattr(app_module, "choose_folder_dialog", lambda: expected)
+        assert choose_folder() == {"ok": True, "path": expected}
+
+        def fail_picker() -> str:
+            raise FolderDialogError("文件夹选择器测试失败")
+
+        monkeypatch.setattr(app_module, "choose_folder_dialog", fail_picker)
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            choose_folder()
+        assert caught.value.code == 400
+        error_payload = json.loads(caught.value.read().decode("utf-8"))
+        assert error_payload["ok"] is False
+        assert "文件夹选择器测试失败" in error_payload["error"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        app.cleanup()
 
 
 @pytest.mark.skipif(not MODEL_PRESENT, reason="local 256px ConvNeXt model is not present")
