@@ -50,6 +50,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   int _tagEditorImageIndex = 0;
   final List<String> _log = [];
   late final List<AvesEntry> _images;
+  static final _manualTagDelimiter = RegExp(r'[,，;；\n]');
 
   @override
   void initState() {
@@ -303,6 +304,23 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     await appTags.setTagsById(writes);
     _manualTagsController.clear();
     _say('已给 ${images.length} 张图片添加：${tags.join('、')}');
+  }
+
+  String _currentManualTagSegment(String text) {
+    final matches = _manualTagDelimiter.allMatches(text);
+    if (matches.isEmpty) return text.trim();
+    return text.substring(matches.last.end).trim();
+  }
+
+  void _applyManualTagSuggestion(String candidate) {
+    final text = _manualTagsController.text;
+    final matches = _manualTagDelimiter.allMatches(text);
+    final prefix = matches.isEmpty ? '' : text.substring(0, matches.last.end);
+    final updated = '$prefix$candidate';
+    _manualTagsController.value = TextEditingValue(
+      text: updated,
+      selection: TextSelection.collapsed(offset: updated.length),
+    );
   }
 
   Future<void> _deleteEntryTag(AvesEntry entry, String tag) async {
@@ -773,6 +791,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
           Text('手动添加标签', style: theme.textTheme.titleMedium),
           const SizedBox(height: 8),
           TextField(
+            key: const ValueKey('ai-manual-tags-field'),
             controller: _manualTagsController,
             enabled: !_running,
             minLines: 1,
@@ -782,6 +801,19 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
               helperText: '支持中英文逗号、分号或换行分隔；角色标签会自动转换为规范英文保存',
               border: OutlineInputBorder(),
             ),
+          ),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _manualTagsController,
+            builder: (context, value, child) {
+              final suggestions = appTags.suggestTags(
+                _currentManualTagSegment(value.text),
+              );
+              if (suggestions.isEmpty) return const SizedBox.shrink();
+              return _TagSuggestionList(
+                suggestions: suggestions,
+                onSelected: _applyManualTagSuggestion,
+              );
+            },
           ),
           const SizedBox(height: 8),
           Align(
@@ -867,15 +899,39 @@ class _TagNameDialogState extends State<_TagNameDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text(widget.title),
-      content: TextFormField(
-        controller: _controller,
-        autofocus: true,
-        decoration: const InputDecoration(
-          labelText: '标签名',
-          hintText: '角色|初音未来；可爱；twintails',
-          helperText: '不能包含分号或换行',
-        ),
-        onFieldSubmitted: (value) => Navigator.pop(context, value),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextFormField(
+            controller: _controller,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: '标签名',
+              hintText: '角色|初音未来；可爱；twintails',
+              helperText: '不能包含分号或换行',
+            ),
+            onFieldSubmitted: (value) => Navigator.pop(context, value),
+          ),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _controller,
+            builder: (context, value, child) {
+              final suggestions = appTags.suggestTags(value.text);
+              if (suggestions.isEmpty) return const SizedBox.shrink();
+              return _TagSuggestionList(
+                suggestions: suggestions,
+                onSelected: (candidate) {
+                  _controller.value = TextEditingValue(
+                    text: candidate,
+                    selection: TextSelection.collapsed(
+                      offset: candidate.length,
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+        ],
       ),
       actions: [
         TextButton(
@@ -887,6 +943,47 @@ class _TagNameDialogState extends State<_TagNameDialog> {
           child: const Text('保存'),
         ),
       ],
+    );
+  }
+}
+
+class _TagSuggestionList extends StatelessWidget {
+  final List<String> suggestions;
+  final ValueChanged<String> onSelected;
+
+  const new({required this.suggestions, required this.onSelected});
+
+  @override
+  Widget build(BuildContext context) {
+    if (suggestions.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '匹配已有标签（点击填入）',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.primary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final suggestion in suggestions)
+                ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  label: Text(suggestion),
+                  onPressed: () => onSelected(suggestion),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

@@ -60,5 +60,24 @@ void main() {
       expect(AiTagTranslation.normalizeTag('角色|蓬莱人形'), isNull);
       expect(AiTagTranslation.normalizeTag('作品|Touhou'), '作品|Touhou');
     });
+
+    test('suggests existing Chinese tag prefixes by library usage', () {
+      final usage = {
+        '角色|Hatsune Miku': 3,
+        '角色|Hatsune Miku (Vocaloid)': 1,
+        '角色|Himemushi Momoyo': 2,
+        '可爱': 5,
+        '可丽饼': 2,
+        'long_hair': 99,
+      };
+      expect(AiTagTranslation.suggestExistingTags(usage, '初'), ['角色|初音未来']);
+      expect(AiTagTranslation.suggestExistingTags(usage, '角色|初'), ['角色|初音未来']);
+      expect(AiTagTranslation.suggestExistingTags(usage, '姬'), ['角色|姬虫百百世']);
+      expect(AiTagTranslation.suggestExistingTags(usage, '可', limit: 2), [
+        '可爱',
+        '可丽饼',
+      ]);
+      expect(AiTagTranslation.suggestExistingTags(usage, 'long'), isEmpty);
+    });
   });
 }

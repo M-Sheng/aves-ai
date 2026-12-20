@@ -135,4 +135,88 @@ void main() {
     expect(appTags.tagsOf(1), {'short_hair'});
     expect(find.text('short_hair'), findsWidgets);
   });
+
+  testWidgets('Chinese prefix suggestion fills the add-tag dialog', (
+    tester,
+  ) async {
+    mockWd14(installed: false, onLoad: () {});
+    settings.aiTaggingUseOnDevice = false;
+    settings.aiTaggingUseChinese = true;
+    await appTags.clear();
+    await appTags.setTags(2, {'角色|Hatsune Miku'});
+    addTearDown(appTags.clear);
+
+    await tester.pumpWidget(
+      MaterialApp(home: AiTaggingPage(entries: [entry(1), entry(2)])),
+    );
+    await tester.pump();
+    await tester.scrollUntilVisible(
+      find.text('编辑单张图片标签'),
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('给这张图片添加标签'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '初');
+    await tester.pump();
+
+    final suggestion = find.widgetWithText(ActionChip, '角色|初音未来');
+    expect(suggestion, findsOneWidget);
+    await tester.ensureVisible(suggestion);
+    await tester.pumpAndSettle();
+    await tester.tap(suggestion);
+    await tester.pump();
+    expect(
+      tester.widget<TextFormField>(find.byType(TextFormField)).controller?.text,
+      '角色|初音未来',
+    );
+
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(appTags.tagsOf(1), contains('角色|Hatsune Miku'));
+  });
+
+  testWidgets('Chinese prefix suggestion replaces the active bulk tag token', (
+    tester,
+  ) async {
+    mockWd14(installed: false, onLoad: () {});
+    settings.aiTaggingUseOnDevice = false;
+    settings.aiTaggingUseChinese = true;
+    await appTags.clear();
+    await appTags.setTags(2, {'角色|Hatsune Miku'});
+    addTearDown(appTags.clear);
+
+    await tester.pumpWidget(
+      MaterialApp(home: AiTaggingPage(entries: [entry(1), entry(2)])),
+    );
+    await tester.pump();
+    final fieldFinder = find.byKey(const ValueKey('ai-manual-tags-field'));
+    await tester.scrollUntilVisible(
+      fieldFinder,
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(fieldFinder, '角色|古明地觉；初');
+    await tester.pump();
+
+    final suggestion = find.widgetWithText(ActionChip, '角色|初音未来');
+    expect(suggestion, findsOneWidget);
+    await tester.ensureVisible(suggestion);
+    await tester.pumpAndSettle();
+    await tester.tap(suggestion);
+    await tester.pump();
+    await tester.scrollUntilVisible(
+      fieldFinder,
+      -500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(fieldFinder).controller?.text,
+      '角色|古明地觉；角色|初音未来',
+    );
+  });
 }

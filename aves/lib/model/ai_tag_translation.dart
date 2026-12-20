@@ -9,6 +9,7 @@ class AiTagTranslation {
   static const characterRoot = '角色';
   static const _separator = '|';
   static final _variantSuffix = RegExp(r'\s*[（(][^()（）]*[)）]\s*$');
+  static final _chineseCharacters = RegExp(r'[\u3400-\u9FFF\uF900-\uFAFF]');
 
   /// Alice Margatroid's dolls are frequently fired as separate characters.
   /// They are not useful character categories here, so drop them on input,
@@ -64,6 +65,41 @@ class AiTagTranslation {
 
   static Set<String> normalizeTags(Iterable<String> tags) =>
       tags.map(normalizeTag).whereType<String>().toSet();
+
+  static bool containsChinese(String value) =>
+      _chineseCharacters.hasMatch(value);
+
+  /// Returns existing tags whose localized Chinese label starts with [query].
+  /// Only tags already present in the library are offered as suggestions.
+  static List<String> suggestExistingTags(
+    Map<String, int> usage,
+    String query, {
+    int limit = 6,
+  }) {
+    final prefix = query.trim();
+    if (limit <= 0 || prefix.isEmpty || !containsChinese(prefix)) {
+      return const [];
+    }
+    final scores = <String, int>{};
+    for (final entry in usage.entries) {
+      final shown = display(entry.key, chinese: true);
+      final leaf = _split(shown)?.leaf ?? shown;
+      if (shown == prefix || leaf == prefix) continue;
+      if (!shown.startsWith(prefix) && !leaf.startsWith(prefix)) continue;
+      scores[shown] = (scores[shown] ?? 0) + entry.value;
+    }
+    final candidates = scores.keys.toList()
+      ..sort((a, b) {
+        final aLeaf = _split(a)?.leaf ?? a;
+        final bLeaf = _split(b)?.leaf ?? b;
+        final byScore = (scores[b] ?? 0).compareTo(scores[a] ?? 0);
+        if (byScore != 0) return byScore;
+        final byLength = aLeaf.length.compareTo(bLeaf.length);
+        if (byLength != 0) return byLength;
+        return a.compareTo(b);
+      });
+    return candidates.take(limit).toList(growable: false);
+  }
 
   static bool isDiscarded(String tag) {
     final parts = _split(tag);

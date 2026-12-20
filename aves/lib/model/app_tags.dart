@@ -18,6 +18,7 @@ class AppTags with ChangeNotifier {
   static const separator = ';';
 
   Map<int, Set<String>> _byEntry = {};
+  Map<String, int>? _usageCountsCache;
 
   /// bumped on every change, so an [AvesEntry] can tell whether the tags it
   /// cached are still valid without having to listen to this store
@@ -26,11 +27,13 @@ class AppTags with ChangeNotifier {
   int get generation => _generation;
 
   new _private() {
-    if (kFlutterMemoryAllocationsEnabled)
+    if (kFlutterMemoryAllocationsEnabled) {
       ChangeNotifier.maybeDispatchObjectCreation(this);
+    }
   }
 
   Future<void> init() async {
+    _usageCountsCache = null;
     final stored = await localMediaDb.loadAppTags();
     final normalized = <int, Set<String>>{};
     final toSave = <int, String>{};
@@ -61,6 +64,22 @@ class AppTags with ChangeNotifier {
 
   bool anyOf(int entryId) => _byEntry[entryId]?.isNotEmpty ?? false;
 
+  Map<String, int> get _usageCounts {
+    final cached = _usageCountsCache;
+    if (cached != null) return cached;
+    final counts = <String, int>{};
+    for (final tags in _byEntry.values) {
+      for (final tag in tags) {
+        counts[tag] = (counts[tag] ?? 0) + 1;
+      }
+    }
+    return _usageCountsCache = counts;
+  }
+
+  /// Existing tags with a Chinese display prefix, ordered by library usage.
+  List<String> suggestTags(String input, {int limit = 6}) =>
+      AiTagTranslation.suggestExistingTags(_usageCounts, input, limit: limit);
+
   Future<void> setTags(int entryId, Set<String> tags) =>
       setTagsById({entryId: tags});
 
@@ -84,6 +103,7 @@ class AppTags with ChangeNotifier {
       }
     });
     if (toSave.isEmpty && toRemove.isEmpty) return;
+    _usageCountsCache = null;
 
     if (toSave.isNotEmpty) {
       await localMediaDb.saveAppTags(toSave);
@@ -106,6 +126,7 @@ class AppTags with ChangeNotifier {
   Future<void> removeIds(Set<int> entryIds) async {
     final removed = entryIds.where(_byEntry.containsKey).toSet();
     if (removed.isEmpty) return;
+    _usageCountsCache = null;
 
     await localMediaDb.removeAppTags(removed);
     removed.forEach(_byEntry.remove);
@@ -117,6 +138,7 @@ class AppTags with ChangeNotifier {
   Future<void> clear() async {
     await localMediaDb.clearAppTags();
     _byEntry.clear();
+    _usageCountsCache = null;
 
     _generation++;
     notifyListeners();
