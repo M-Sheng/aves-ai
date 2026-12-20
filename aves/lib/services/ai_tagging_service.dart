@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:aves/model/ai_tag_translation.dart';
 import 'package:aves/model/app_vector.dart';
 import 'package:aves/model/entry/entry.dart';
 import 'package:aves/model/entry/extensions/images.dart';
@@ -61,7 +62,7 @@ class AiTaggingOutcome {
       // already in, and keeping both forms would just duplicate them.
       selected.addAll(tags.where((t) => !characters.contains(t)));
     }
-    return selected;
+    return AiTagTranslation.normalizeTags(selected);
   }
 }
 
@@ -520,8 +521,9 @@ class AiTaggingService {
       value = value.substring(0, value.length - 1);
     }
     final uri = Uri.tryParse(value);
-    if (uri == null || uri.host.isEmpty)
+    if (uri == null || uri.host.isEmpty) {
       throw AiTaggingException('看不懂这个地址：「$server」');
+    }
     return value;
   }
 
@@ -589,10 +591,12 @@ class AiTaggingService {
       );
     }
     final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-    if (decoded is! Map)
+    if (decoded is! Map) {
       throw AiTaggingException('电脑端返回的不是 JSON 对象：${_short(response.body)}');
-    if (decoded['ok'] == false)
+    }
+    if (decoded['ok'] == false) {
       throw AiTaggingException('电脑端报错：${decoded['error']}');
+    }
     return decoded.cast<String, dynamic>();
   }
 

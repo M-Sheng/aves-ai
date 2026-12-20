@@ -19,6 +19,7 @@
     "patchouli_knowledge": ["帕秋莉", "patchouli", "帕琪"],
     "koakuma": ["小恶魔"],
     "cirno": ["琪露诺", "cirno", "⑨"],
+    "himemushi_momoyo": ["姬虫百百世", "百百世", "姫虫百々世", "momoyo"],
     "rumia": ["露米娅", "rumia"],
     "yuyuko_saigyouji": ["幽幽子", "yuyuko", "西行寺"],
     "yakumo_yukari": ["紫", "yukari", "八云紫", "紫妈"],
@@ -319,6 +320,7 @@
     "魔法少女小圆": ["madoka", "小圆"]
   },
   "extra_zh": {
+    "himemushi_momoyo": "姬虫百百世",
     "general": "通用",
     "sensitive": "轻微敏感",
     "questionable": "敏感",

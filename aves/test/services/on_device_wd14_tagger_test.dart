@@ -1,7 +1,6 @@
 import 'package:aves/model/entry/entry.dart';
 import 'package:aves/services/ai_tagging_service.dart';
 import 'package:aves/services/on_device_wd14_tagger.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 AvesEntry _entry(int id) => AvesEntry(
@@ -143,6 +142,43 @@ void main() {
     expect(stats.deviceMs, 34 * 20);
     expect(stats.thumbMs, 12 * 20);
     expect(stats.thumbMethods['native'], 20);
+  });
+
+  test('filters Alice dolls and merges tanned Cirno before ranking', () {
+    final outcome = OnDeviceWd14Tagger.outcomeFromRaw(7, {
+      'characters': [
+        {'key': 'shanghai_doll', 'score': 0.99},
+        {'key': 'hourai_doll', 'score': 0.98},
+        {'key': 'tanned_cirno', 'score': 0.93},
+        {'key': 'cirno', 'score': 0.87},
+        {'key': 'himemushi_momoyo', 'score': 0.76},
+        {'key': 'hatsune_miku_(vocaloid)', 'score': 0.75},
+      ],
+      'tags': const [],
+      'ratings': const {},
+    });
+
+    expect(outcome.characters, {'Cirno', 'Himemushi Momoyo', 'Hatsune Miku'});
+    expect(outcome.hierarchical, {
+      '角色|Cirno',
+      '角色|Himemushi Momoyo',
+      '角色|Hatsune Miku',
+    });
+    expect(outcome.selectTags(), {
+      '角色|Cirno',
+      '角色|Himemushi Momoyo',
+      '角色|Hatsune Miku',
+    });
+    expect(
+      outcome.tags,
+      isNot(
+        anyOf(
+          contains('角色|Shanghai Doll'),
+          contains('角色|Hourai Doll'),
+          contains('角色|Tanned Cirno'),
+        ),
+      ),
+    );
   });
 
   test('native cancellation stops a batch after the current image', () async {

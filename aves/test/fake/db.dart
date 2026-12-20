@@ -13,6 +13,7 @@ import 'package:test/fake.dart';
 
 class FakeAvesDb extends Fake implements LocalMediaDb {
   static int _lastId = 0;
+  final Map<int, String> appTags = {};
 
   @override
   int get nextId => ++_lastId;
@@ -21,12 +22,14 @@ class FakeAvesDb extends Fake implements LocalMediaDb {
   Future<void> init() => SynchronousFuture(null);
 
   @override
-  Future<void> removeIds(Set<int> ids, {Set<EntryDataType>? dataTypes}) => SynchronousFuture(null);
+  Future<void> removeIds(Set<int> ids, {Set<EntryDataType>? dataTypes}) =>
+      SynchronousFuture(null);
 
   // entries
 
   @override
-  Future<Set<AvesEntry>> loadEntries({int? origin, String? directory}) => SynchronousFuture({});
+  Future<Set<AvesEntry>> loadEntries({int? origin, String? directory}) =>
+      SynchronousFuture({});
 
   @override
   Future<void> insertEntries(Set<AvesEntry> entries) => SynchronousFuture(null);
@@ -35,7 +38,10 @@ class FakeAvesDb extends Fake implements LocalMediaDb {
   Future<void> updateEntry(int id, AvesEntry entry) => SynchronousFuture(null);
 
   @override
-  Future<Set<AvesEntry>> searchLiveDuplicates(int origin, Set<AvesEntry>? entries) => SynchronousFuture({});
+  Future<Set<AvesEntry>> searchLiveDuplicates(
+    int origin,
+    Set<AvesEntry>? entries,
+  ) => SynchronousFuture({});
 
   // date taken
 
@@ -54,10 +60,12 @@ class FakeAvesDb extends Fake implements LocalMediaDb {
   Future<Set<CatalogMetadata>> loadCatalogMetadata() => SynchronousFuture({});
 
   @override
-  Future<void> saveCatalogMetadata(Set<CatalogMetadata> metadataEntries) => SynchronousFuture(null);
+  Future<void> saveCatalogMetadata(Set<CatalogMetadata> metadataEntries) =>
+      SynchronousFuture(null);
 
   @override
-  Future<void> updateCatalogMetadata(int id, CatalogMetadata? metadata) => SynchronousFuture(null);
+  Future<void> updateCatalogMetadata(int id, CatalogMetadata? metadata) =>
+      SynchronousFuture(null);
 
   // address
 
@@ -65,10 +73,12 @@ class FakeAvesDb extends Fake implements LocalMediaDb {
   Future<Set<AddressDetails>> loadAddresses() => SynchronousFuture({});
 
   @override
-  Future<void> saveAddresses(Set<AddressDetails> addresses) => SynchronousFuture(null);
+  Future<void> saveAddresses(Set<AddressDetails> addresses) =>
+      SynchronousFuture(null);
 
   @override
-  Future<void> updateAddress(int id, AddressDetails? address) => SynchronousFuture(null);
+  Future<void> updateAddress(int id, AddressDetails? address) =>
+      SynchronousFuture(null);
 
   // vaults
 
@@ -84,7 +94,8 @@ class FakeAvesDb extends Fake implements LocalMediaDb {
   Future<Set<TrashDetails>> loadAllTrashDetails() => SynchronousFuture({});
 
   @override
-  Future<void> updateTrash(int id, TrashDetails? details) => SynchronousFuture(null);
+  Future<void> updateTrash(int id, TrashDetails? details) =>
+      SynchronousFuture(null);
 
   // favourites
 
@@ -95,10 +106,12 @@ class FakeAvesDb extends Fake implements LocalMediaDb {
   Future<void> addFavourites(Set<FavouriteRow> rows) => SynchronousFuture(null);
 
   @override
-  Future<void> updateFavouriteId(int id, FavouriteRow row) => SynchronousFuture(null);
+  Future<void> updateFavouriteId(int id, FavouriteRow row) =>
+      SynchronousFuture(null);
 
   @override
-  Future<void> removeFavourites(Set<FavouriteRow> rows) => SynchronousFuture(null);
+  Future<void> removeFavourites(Set<FavouriteRow> rows) =>
+      SynchronousFuture(null);
 
   // covers
 
@@ -109,10 +122,12 @@ class FakeAvesDb extends Fake implements LocalMediaDb {
   Future<void> addCovers(Set<CoverRow> rows) => SynchronousFuture(null);
 
   @override
-  Future<void> updateCoverEntryId(int id, CoverRow row) => SynchronousFuture(null);
+  Future<void> updateCoverEntryId(int id, CoverRow row) =>
+      SynchronousFuture(null);
 
   @override
-  Future<void> removeCovers(Set<CollectionFilter> filters) => SynchronousFuture(null);
+  Future<void> removeCovers(Set<CollectionFilter> filters) =>
+      SynchronousFuture(null);
 
   @override
   Future<Set<DynamicAlbumRow>> loadAllDynamicAlbums() => SynchronousFuture({});
@@ -123,13 +138,38 @@ class FakeAvesDb extends Fake implements LocalMediaDb {
   Future<int> clearDynamicAlbums() => SynchronousFuture(0);
 
   @override
-  Future<void> addDynamicAlbums(Set<DynamicAlbumRow> rows) => SynchronousFuture(null);
+  Future<void> addDynamicAlbums(Set<DynamicAlbumRow> rows) =>
+      SynchronousFuture(null);
 
   @override
-  Future<void> removeDynamicAlbums(Set<String> names) => SynchronousFuture(null);
+  Future<void> removeDynamicAlbums(Set<String> names) =>
+      SynchronousFuture(null);
 
   // video playback
 
   @override
   Future<void> removeVideoPlayback(Set<int> ids) => SynchronousFuture(null);
+
+  // app tags
+
+  @override
+  Future<void> clearAppTags() {
+    appTags.clear();
+    return SynchronousFuture(null);
+  }
+
+  @override
+  Future<Map<int, String>> loadAppTags() => SynchronousFuture({...appTags});
+
+  @override
+  Future<void> saveAppTags(Map<int, String> rows) {
+    appTags.addAll(rows);
+    return SynchronousFuture(null);
+  }
+
+  @override
+  Future<void> removeAppTags(Set<int> ids) {
+    ids.forEach(appTags.remove);
+    return SynchronousFuture(null);
+  }
 }

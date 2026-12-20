@@ -1,3 +1,4 @@
+import 'package:aves/model/ai_tag_translation.dart';
 import 'package:aves/services/common/services.dart';
 import 'package:flutter/foundation.dart';
 
@@ -25,25 +26,46 @@ class AppTags with ChangeNotifier {
   int get generation => _generation;
 
   new _private() {
-    if (kFlutterMemoryAllocationsEnabled) ChangeNotifier.maybeDispatchObjectCreation(this);
+    if (kFlutterMemoryAllocationsEnabled)
+      ChangeNotifier.maybeDispatchObjectCreation(this);
   }
 
   Future<void> init() async {
-    _byEntry = (await localMediaDb.loadAppTags()).map((id, tags) => MapEntry(id, tags.split(separator).where((v) => v.isNotEmpty).toSet()));
+    final stored = await localMediaDb.loadAppTags();
+    final normalized = <int, Set<String>>{};
+    final toSave = <int, String>{};
+    final toRemove = <int>{};
+    stored.forEach((id, raw) {
+      final previous = raw.split(separator).where((v) => v.isNotEmpty).toSet();
+      final current = AiTagTranslation.normalizeTags(previous);
+      if (current.isEmpty) {
+        if (previous.isNotEmpty) toRemove.add(id);
+        return;
+      }
+      normalized[id] = current;
+      final encoded = (current.toList()..sort()).join(separator);
+      if (encoded != raw) toSave[id] = encoded;
+    });
+    _byEntry = normalized;
+    if (toSave.isNotEmpty) await localMediaDb.saveAppTags(toSave);
+    if (toRemove.isNotEmpty) await localMediaDb.removeAppTags(toRemove);
   }
 
   int get entryCount => _byEntry.length;
 
   /// every tag in the store, for the tag filter grid
-  Set<String> get allTags => Set.unmodifiable(_byEntry.values.expand((v) => v).toSet());
+  Set<String> get allTags =>
+      Set.unmodifiable(_byEntry.values.expand((v) => v).toSet());
 
   Set<String> tagsOf(int entryId) => _byEntry[entryId] ?? const {};
 
   bool anyOf(int entryId) => _byEntry[entryId]?.isNotEmpty ?? false;
 
-  Future<void> setTags(int entryId, Set<String> tags) => setTagsById({entryId: tags});
+  Future<void> setTags(int entryId, Set<String> tags) =>
+      setTagsById({entryId: tags});
 
-  Future<void> addTags(int entryId, Set<String> tags) => addTagsById({entryId: tags});
+  Future<void> addTags(int entryId, Set<String> tags) =>
+      addTagsById({entryId: tags});
 
   /// Batch variant, used by the tagger so a whole run commits as few times as
   /// possible. An empty set removes the row.
@@ -51,7 +73,7 @@ class AppTags with ChangeNotifier {
     final toSave = <int, String>{};
     final toRemove = <int>{};
     tagsById.forEach((id, tags) {
-      final cleaned = tags.where((v) => v.isNotEmpty).toSet();
+      final cleaned = AiTagTranslation.normalizeTags(tags);
       if (cleaned.isEmpty) {
         if (_byEntry.remove(id) != null) {
           toRemove.add(id);
@@ -74,9 +96,12 @@ class AppTags with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> addTagsById(Map<int, Set<String>> tagsById) => setTagsById(tagsById.map((id, tags) => MapEntry(id, {...tagsOf(id), ...tags})));
+  Future<void> addTagsById(Map<int, Set<String>> tagsById) => setTagsById(
+    tagsById.map((id, tags) => MapEntry(id, {...tagsOf(id), ...tags})),
+  );
 
-  Future<void> removeEntries(Iterable<int> entryIds) => removeIds(entryIds.toSet());
+  Future<void> removeEntries(Iterable<int> entryIds) =>
+      removeIds(entryIds.toSet());
 
   Future<void> removeIds(Set<int> entryIds) async {
     final removed = entryIds.where(_byEntry.containsKey).toSet();

@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:aves/model/ai_tag_translation.dart';
 import 'package:aves/model/entry/entry.dart';
 import 'package:aves/model/entry/extensions/props.dart';
 import 'package:aves/services/ai_tagging_service.dart';
@@ -369,7 +370,7 @@ class OnDeviceWd14Tagger {
       if (saveBatch.isEmpty) return;
       final batch = List<AiTaggingOutcome>.of(saveBatch);
       saveBatch.clear();
-      saveInFlight = onOutcomes!(batch);
+      saveInFlight = onOutcomes(batch);
     }
 
     var cursor = 0;
@@ -417,16 +418,32 @@ class OnDeviceWd14Tagger {
     int entryId,
     Map<String, dynamic> raw,
   ) {
-    final charactersRaw =
-        (raw['characters'] as List? ?? const [])
-            .whereType<Map>()
-            .map(Map<String, dynamic>.from)
-            .toList()
-          ..sort(
-            (a, b) => ((b['score'] as num?) ?? 0).compareTo(
-              (a['score'] as num?) ?? 0,
-            ),
-          );
+    final characterItems = <String, Map<String, dynamic>>{};
+    for (final item
+        in (raw['characters'] as List? ?? const []).whereType<Map>().map(
+          Map<String, dynamic>.from,
+        )) {
+      final key = '${item['key'] ?? ''}';
+      if (key.isEmpty) continue;
+      final normalized = AiTagTranslation.normalizeTag(
+        '${AiTagTranslation.characterRoot}|${_prettify(key)}',
+      );
+      if (normalized == null) continue;
+      const prefix = '${AiTagTranslation.characterRoot}|';
+      final label = normalized.startsWith(prefix)
+          ? normalized.substring(prefix.length)
+          : normalized;
+      final score = (item['score'] as num?) ?? 0;
+      final previous = characterItems[label];
+      if (previous == null || score > ((previous['score'] as num?) ?? 0)) {
+        characterItems[label] = {...item, '_canonicalLabel': label};
+      }
+    }
+    final charactersRaw = characterItems.values.toList()
+      ..sort(
+        (a, b) =>
+            ((b['score'] as num?) ?? 0).compareTo((a['score'] as num?) ?? 0),
+      );
     final generalRaw =
         (raw['tags'] as List? ?? const [])
             .whereType<Map>()
@@ -456,7 +473,7 @@ class OnDeviceWd14Tagger {
     for (final item in selectedCharacters) {
       final key = '${item['key'] ?? ''}';
       if (key.isEmpty) continue;
-      final label = _prettify(key);
+      final label = '${item['_canonicalLabel'] ?? _prettify(key)}';
       characterLabels.add(label);
       final path = '角色|$label';
       hierarchical.add(path);
@@ -534,5 +551,5 @@ class _InferBatchResult {
   final List<Map<String, dynamic>> results;
   final bool cancelled;
 
-  const _InferBatchResult(this.results, {this.cancelled = false});
+  const new(this.results, {this.cancelled = false});
 }

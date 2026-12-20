@@ -1,8 +1,8 @@
+import 'package:aves/model/app_tags.dart';
 import 'package:aves/model/entry/entry.dart';
 import 'package:aves/model/settings/settings.dart';
 import 'package:aves/services/on_device_wd14_tagger.dart';
 import 'package:aves/widgets/dialogs/ai_tagging_page.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -102,5 +102,37 @@ void main() {
       skipOffstage: false,
     );
     expect(filenameLabels.evaluate().length, lessThan(50));
+  });
+
+  testWidgets('editing a tag dismisses the dialog without framework errors', (
+    tester,
+  ) async {
+    mockWd14(installed: false, onLoad: () {});
+    settings.aiTaggingUseOnDevice = false;
+    await appTags.setTags(1, {'long_hair'});
+    addTearDown(() => appTags.setTags(1, const <String>{}));
+
+    await tester.pumpWidget(
+      MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+    );
+    await tester.pump();
+    await tester.scrollUntilVisible(
+      find.text('编辑单张图片标签'),
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('修改标签'));
+    await tester.pumpAndSettle();
+    expect(find.text('修改这张图片的标签'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextFormField), 'short_hair');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(appTags.tagsOf(1), {'short_hair'});
+    expect(find.text('short_hair'), findsWidgets);
   });
 }

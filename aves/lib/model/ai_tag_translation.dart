@@ -10,6 +10,24 @@ class AiTagTranslation {
   static const _separator = '|';
   static final _variantSuffix = RegExp(r'\s*[（(][^()（）]*[)）]\s*$');
 
+  /// Alice Margatroid's dolls are frequently fired as separate characters.
+  /// They are not useful character categories here, so drop them on input,
+  /// on-device inference and existing-library migration.
+  static const _discardedCharacterLabels = {'shanghai doll', 'hourai doll'};
+
+  /// WD14 can fire a costume/category variant alongside the base character.
+  /// Keep both the recognition result and stored tags under one canonical name.
+  static const _characterAliases = {'tanned cirno': 'Cirno'};
+
+  static String _normalizedKey(String value) => value
+      .trim()
+      .toLowerCase()
+      .replaceAll('_', ' ')
+      .replaceAll(RegExp(r'\s+'), ' ');
+
+  static String _withoutVariantSuffix(String leaf) =>
+      leaf.replaceFirst(_variantSuffix, '').trimRight();
+
   static ({String root, String leaf})? _split(String tag) {
     final index = tag.indexOf(_separator);
     if (index <= 0 || index == tag.length - 1) return null;
@@ -31,8 +49,27 @@ class AiTagTranslation {
   static String canonical(String tag) {
     final parts = _split(tag);
     if (parts == null || parts.root != characterRoot) return tag;
-    final english = _lookupEnglish(parts.leaf) ?? parts.leaf;
+    final english = _canonicalEnglish(parts.leaf);
     return '$characterRoot$_separator$english';
+  }
+
+  /// Canonicalizes one tag and removes retired character categories.
+  static String? normalizeTag(String tag) {
+    final trimmed = tag.trim();
+    if (trimmed.isEmpty) return null;
+    final normalized = canonical(trimmed);
+    if (isDiscarded(normalized)) return null;
+    return normalized;
+  }
+
+  static Set<String> normalizeTags(Iterable<String> tags) =>
+      tags.map(normalizeTag).whereType<String>().toSet();
+
+  static bool isDiscarded(String tag) {
+    final parts = _split(tag);
+    if (parts == null || parts.root != characterRoot) return false;
+    final english = _canonicalEnglish(parts.leaf);
+    return _discardedCharacterLabels.contains(_normalizedKey(english));
   }
 
   /// Older builds could preserve a costume/PC-98 suffix in a stored tag.
@@ -41,14 +78,14 @@ class AiTagTranslation {
   static String? _lookupChinese(String leaf) {
     final exact = aiCharacterTagZh[leaf];
     if (exact != null) return exact;
-    final base = leaf.replaceFirst(_variantSuffix, '').trimRight();
+    final base = _withoutVariantSuffix(leaf);
     return base == leaf ? null : aiCharacterTagZh[base];
   }
 
-  static String? _lookupEnglish(String leaf) {
-    final exact = aiCharacterTagEnglish[leaf];
-    if (exact != null) return exact;
-    final base = leaf.replaceFirst(_variantSuffix, '').trimRight();
-    return base == leaf ? null : aiCharacterTagEnglish[base];
+  static String _canonicalEnglish(String leaf) {
+    final base = _withoutVariantSuffix(leaf);
+    final mapped =
+        aiCharacterTagEnglish[leaf] ?? aiCharacterTagEnglish[base] ?? base;
+    return _characterAliases[_normalizedKey(mapped)] ?? mapped;
   }
 }

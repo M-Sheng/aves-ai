@@ -273,14 +273,21 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   }
 
   Future<void> _addManualTags() async {
-    final tags = _manualTagsController.text
+    final rawTags = _manualTagsController.text
         .split(RegExp(r'[,，;；\n]+'))
         .map((value) => value.trim())
         .where((value) => value.isNotEmpty)
-        .map(AiTagTranslation.canonical)
+        .toList();
+    if (rawTags.isEmpty) {
+      _say('先输入至少一个标签。');
+      return;
+    }
+    final tags = rawTags
+        .map(AiTagTranslation.normalizeTag)
+        .whereType<String>()
         .toSet();
     if (tags.isEmpty) {
-      _say('先输入至少一个标签。');
+      _say('这些标签已停用，未添加。');
       return;
     }
     final images = _images;
@@ -310,38 +317,20 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     required String title,
     String initialValue = '',
   }) async {
-    final controller = TextEditingController(text: initialValue);
     final value = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: TextFormField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: '标签名',
-            hintText: '角色|初音未来；可爱；twintails',
-            helperText: '不能包含分号或换行',
-          ),
-          onFieldSubmitted: (value) => Navigator.pop(context, value),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
+      builder: (context) =>
+          _TagNameDialog(title: title, initialValue: initialValue),
     );
-    controller.dispose();
     if (value == null) return null;
-    final normalized = AiTagTranslation.canonical(value.trim());
-    if (normalized.isEmpty) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
       _say('标签名不能为空。');
+      return null;
+    }
+    final normalized = AiTagTranslation.normalizeTag(trimmed);
+    if (normalized == null) {
+      _say('这个标签已停用，不会写入。');
       return null;
     }
     if (normalized.contains(';') || normalized.contains('\n')) {
@@ -843,6 +832,61 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _TagNameDialog extends StatefulWidget {
+  final String title;
+  final String initialValue;
+
+  const new({required this.title, required this.initialValue});
+
+  @override
+  State<_TagNameDialog> createState() => _TagNameDialogState();
+}
+
+class _TagNameDialogState extends State<_TagNameDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void dispose() {
+    // The dialog route keeps its text field mounted during the pop animation.
+    // Dispose only after the route element itself is gone.
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: TextFormField(
+        controller: _controller,
+        autofocus: true,
+        decoration: const InputDecoration(
+          labelText: '标签名',
+          hintText: '角色|初音未来；可爱；twintails',
+          helperText: '不能包含分号或换行',
+        ),
+        onFieldSubmitted: (value) => Navigator.pop(context, value),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }

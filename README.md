@@ -88,7 +88,7 @@
 
 ## 下载与使用
 
-1. 打开 [Releases 最新版本](https://github.com/M-Sheng/aves-ai/releases/latest)，下载 `aves-ai-1.17.7-arm64-debug.apk`。
+1. 打开 [Releases 最新版本](https://github.com/M-Sheng/aves-ai/releases/latest)，下载 `aves-ai-1.17.8-arm64-debug.apk`。
 2. 安装后进入 **AI 打标签** 页面，首次使用会下载约 106 MB 的手机模型；下载完成后即可断网使用。
 3. 选择“只标角色”和“跳过已经有标签的图片”，按需要把“同时取几张缩略图”设为 8 或 16，然后点击 **开始本地打标签**。
 4. 在 **标签** 页面点击 `角色|...` 即可查看对应角色合集；需要单张修改时回到 **AI 打标签** 页面，在“编辑单张图片标签”中改名、删除或手动补充。

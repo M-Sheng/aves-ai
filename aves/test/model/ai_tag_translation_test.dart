@@ -38,5 +38,27 @@ void main() {
     test('leaves ambiguous character names in English', () {
       expect(AiTagTranslation.display('角色|Albedo', chinese: true), '角色|Albedo');
     });
+
+    test('translates Himemushi Momoyo in both directions', () {
+      expect(
+        AiTagTranslation.display('角色|Himemushi Momoyo', chinese: true),
+        '角色|姬虫百百世',
+      );
+      expect(AiTagTranslation.canonical('角色|姬虫百百世'), '角色|Himemushi Momoyo');
+    });
+
+    test('drops retired doll labels and merges tanned Cirno', () {
+      expect(AiTagTranslation.normalizeTag('角色|Tanned Cirno'), '角色|Cirno');
+      expect(AiTagTranslation.normalizeTag('角色|晒黑琪露诺'), '角色|Cirno');
+      expect(
+        AiTagTranslation.normalizeTag('角色|Tanned Cirno (Touhou)'),
+        '角色|Cirno',
+      );
+      expect(AiTagTranslation.normalizeTag('角色|Shanghai Doll'), isNull);
+      expect(AiTagTranslation.normalizeTag('角色|上海人形'), isNull);
+      expect(AiTagTranslation.normalizeTag('角色|Hourai Doll'), isNull);
+      expect(AiTagTranslation.normalizeTag('角色|蓬莱人形'), isNull);
+      expect(AiTagTranslation.normalizeTag('作品|Touhou'), '作品|Touhou');
+    });
   });
 }
