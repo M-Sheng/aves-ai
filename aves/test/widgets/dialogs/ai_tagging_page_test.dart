@@ -1,10 +1,12 @@
 import 'package:aves/model/app_tags.dart';
+import 'package:aves/model/ai_tag_translation.dart';
 import 'package:aves/model/entry/entry.dart';
 import 'package:aves/model/settings/settings.dart';
 import 'package:aves/services/on_device_wd14_tagger.dart';
 import 'package:aves/widgets/dialogs/ai_tagging_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 import '../../common.dart';
 
@@ -65,6 +67,44 @@ void main() {
     );
   }
 
+  void mockWd14Learning({
+    required void Function(Map<dynamic, dynamic> args) onLearn,
+  }) {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
+      call,
+    ) async {
+      switch (call.method) {
+        case 'status':
+          return {
+            'installed': true,
+            'loaded': false,
+            'dir': '/tmp/wd14',
+            'model': OnDeviceWd14Tagger.modelFile,
+            'tags': OnDeviceWd14Tagger.tagsFile,
+          };
+        case 'load':
+          return {'ok': true, 'tags': 10861, 'backend': 'CPU'};
+        case 'unload':
+        case 'beginBackground':
+        case 'endBackground':
+          return {'ok': true};
+        case 'learningStatus':
+          return {'ok': true, 'labels': []};
+        case 'learnExample':
+          onLearn(Map<dynamic, dynamic>.from(call.arguments as Map));
+          return {'ok': true, 'positive': 1, 'negative': 0};
+        default:
+          return null;
+      }
+    });
+    addTearDown(() async {
+      await OnDeviceWd14Tagger.unload();
+      messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, null);
+    });
+  }
+
   testWidgets('opening AI tagging does not load the installed model', (
     tester,
   ) async {
@@ -73,7 +113,10 @@ void main() {
     settings.aiTaggingUseOnDevice = true;
 
     await tester.pumpWidget(
-      MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+      ChangeNotifierProvider<Settings>.value(
+        value: settings,
+        child: MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+      ),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
@@ -242,5 +285,165 @@ void main() {
       tester.widget<TextField>(fieldFinder).controller?.text,
       '角色|古明地觉；角色|初音未来',
     );
+  });
+
+  testWidgets('deleting a wrong tag can teach the model a negative example', (
+    tester,
+  ) async {
+    final learnCalls = <Map<dynamic, dynamic>>[];
+    mockWd14Learning(onLearn: learnCalls.add);
+    settings.aiTaggingUseOnDevice = true;
+    settings.aiTaggingLearningEnabled = true;
+    settings.aiTaggingUseChinese = true;
+    settings.aiTaggingSeriesFilter = const [];
+    settings.aiTaggingDisabledTags = const [];
+    AiTagTranslation.setDisabledTags(const []);
+    await appTags.clear();
+    await appTags.setTags(1, {'角色|Cirno'});
+    addTearDown(() async {
+      settings.aiTaggingDisabledTags = const [];
+      AiTagTranslation.setDisabledTags(const []);
+      await appTags.clear();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+    );
+    await tester.pump();
+    await tester.scrollUntilVisible(
+      find.text('编辑单张图片标签'),
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('删除标签'));
+    await tester.pumpAndSettle();
+    expect(find.text('删除并告诉模型不是这个角色'), findsOneWidget);
+    await tester.tap(find.text('删除并告诉模型不是这个角色'));
+    await tester.pumpAndSettle();
+
+    expect(appTags.tagsOf(1), isEmpty);
+    expect(learnCalls, hasLength(1));
+    expect(learnCalls.single['label'], '角色|Cirno');
+    expect(learnCalls.single['positive'], isFalse);
+  });
+
+  testWidgets('deleting a tag can permanently disable it for all images', (
+    tester,
+  ) async {
+    mockWd14Learning(onLearn: (_) {});
+    settings.aiTaggingUseOnDevice = true;
+    settings.aiTaggingLearningEnabled = true;
+    settings.aiTaggingUseChinese = true;
+    settings.aiTaggingSeriesFilter = const [];
+    settings.aiTaggingDisabledTags = const [];
+    AiTagTranslation.setDisabledTags(const []);
+    await appTags.clear();
+    await appTags.setTags(1, {'角色|Cirno', '可爱'});
+    await appTags.setTags(2, {'角色|Cirno'});
+    addTearDown(() async {
+      settings.aiTaggingDisabledTags = const [];
+      AiTagTranslation.setDisabledTags(const []);
+      await appTags.clear();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+    );
+    await tester.pump();
+    await tester.scrollUntilVisible(
+      find.text('编辑单张图片标签'),
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    final row = find.ancestor(
+      of: find.text('角色|琪露诺'),
+      matching: find.byType(ListTile),
+    );
+    await tester.tap(
+      find.descendant(of: row, matching: find.byTooltip('删除标签')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除并永久禁用此标签'));
+    await tester.pumpAndSettle();
+
+    expect(appTags.tagsOf(1), {'可爱'});
+    expect(appTags.tagsOf(2), isEmpty);
+    expect(settings.aiTaggingDisabledTags, ['角色|Cirno']);
+    expect(AiTagTranslation.disabledTags, {'角色|Cirno'});
+  });
+
+  testWidgets('adding an unknown character offers prototype learning', (
+    tester,
+  ) async {
+    final learnCalls = <Map<dynamic, dynamic>>[];
+    mockWd14Learning(onLearn: learnCalls.add);
+    settings.aiTaggingUseOnDevice = true;
+    settings.aiTaggingLearningEnabled = true;
+    settings.aiTaggingUseChinese = true;
+    settings.aiTaggingSeriesFilter = const [];
+    settings.aiTaggingDisabledTags = const [];
+    AiTagTranslation.setDisabledTags(const []);
+    await appTags.clear();
+    addTearDown(() async {
+      settings.aiTaggingDisabledTags = const [];
+      AiTagTranslation.setDisabledTags(const []);
+      await appTags.clear();
+    });
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<Settings>.value(
+        value: settings,
+        child: MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+      ),
+    );
+    await tester.pump();
+    await tester.scrollUntilVisible(
+      find.text('给这张图片添加标签'),
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    await tester.tap(find.text('给这张图片添加标签'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '角色|尘塚姥芽');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(appTags.tagsOf(1), {'角色|Chirizuka Ubame'});
+    expect(find.text('保存并学习'), findsOneWidget);
+    await tester.tap(find.text('保存并学习'));
+    await tester.pumpAndSettle();
+    expect(learnCalls, hasLength(1));
+    expect(learnCalls.single['label'], '角色|Chirizuka Ubame');
+    expect(learnCalls.single['positive'], isTrue);
+  });
+
+  testWidgets('source group filter chips toggle the stored selection', (
+    tester,
+  ) async {
+    mockWd14(installed: false, onLoad: () {});
+    settings.aiTaggingUseOnDevice = false;
+    settings.aiTaggingSeriesFilter = const [];
+    addTearDown(() => settings.aiTaggingSeriesFilter = const []);
+
+    await tester.pumpWidget(
+      MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+    );
+    await tester.pump();
+    final chip = find.byKey(const ValueKey('ai-series-chip-东方Project'));
+    await tester.scrollUntilVisible(
+      chip,
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    await tester.tap(chip);
+    await tester.pump();
+    expect(settings.aiTaggingSeriesFilter, ['东方Project']);
+    await tester.tap(chip);
+    await tester.pump();
+    expect(settings.aiTaggingSeriesFilter, isEmpty);
   });
 }

@@ -114,6 +114,14 @@ android {
             // beside an older or newer Aves build without an upgrade conflict.
             applicationId = "com.albumcat.photolab"
         }
+
+        create("lab") {
+            // Independent experimental build. It has its own application id,
+            // label and data directory so it can be installed next to the
+            // stable Aves AI release without sharing settings or databases.
+            dimension = "store"
+            applicationId = "com.albumcat.photolab.lab"
+        }
     }
 
     buildFeatures {

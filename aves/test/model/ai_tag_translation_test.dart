@@ -79,5 +79,69 @@ void main() {
       ]);
       expect(AiTagTranslation.suggestExistingTags(usage, 'long'), isEmpty);
     });
+
+    test('translates Touhou 18 and 20 characters in both directions', () {
+      const pairs = {
+        'Goutokuji Mike': '豪德寺三花',
+        'Yamashiro Takane': '山城高岭',
+        'Komakusa Sannyo': '驹草山如',
+        'Tamatsukuri Misumaru': '玉造魅须丸',
+        'Chirizuka Ubame': '尘塚姥芽',
+        'Houjuu Chimi': '封兽魑魅',
+        'Michigami Nareko': '道神驯子',
+        'Asama Yuiman': '维缦·浅间',
+        'Iwanaga Ariya': '磐永阿梨夜',
+        'Watari Nina': '渡里妮娜',
+      };
+      pairs.forEach((english, chinese) {
+        expect(
+          AiTagTranslation.display('角色|$english', chinese: true),
+          '角色|$chinese',
+        );
+        expect(AiTagTranslation.canonical('角色|$chinese'), '角色|$english');
+      });
+    });
+
+    test('groups characters into broad source categories', () {
+      expect(
+        AiTagTranslation.seriesOf('角色|Hakurei Reimu'),
+        contains('东方Project'),
+      );
+      expect(AiTagTranslation.seriesOf('角色|Chirizuka Ubame'), {'东方Project'});
+      expect(
+        AiTagTranslation.seriesOf('角色|Hatsune Miku'),
+        contains('VOCALOID'),
+      );
+      expect(AiTagTranslation.seriesOf('角色|Albedo'), contains('原神'));
+      expect(AiTagTranslation.seriesOf('角色|Unknown Character'), {'其他'});
+      expect(AiTagTranslation.seriesOf('可爱'), isEmpty);
+      expect(
+        AiTagTranslation.matchesSeriesFilter('角色|Hakurei Reimu', {'东方Project'}),
+        isTrue,
+      );
+      expect(
+        AiTagTranslation.matchesSeriesFilter('角色|Hakurei Reimu', {'原神'}),
+        isFalse,
+      );
+      expect(AiTagTranslation.matchesSeriesFilter('可爱', {'原神'}), isTrue);
+      expect(
+        AiTagTranslation.matchesSeriesFilter('角色|Hakurei Reimu', const {}),
+        isTrue,
+      );
+    });
+
+    test('drops permanently disabled tags and their aliases', () {
+      addTearDown(() => AiTagTranslation.setDisabledTags(const []));
+      AiTagTranslation.setDisabledTags(['角色|琪露诺', '可爱']);
+      expect(AiTagTranslation.normalizeTag('角色|Cirno'), isNull);
+      expect(AiTagTranslation.normalizeTag('角色|Tanned Cirno'), isNull);
+      expect(AiTagTranslation.normalizeTag('可爱'), isNull);
+      expect(
+        AiTagTranslation.normalizeTag('角色|Hatsune Miku'),
+        '角色|Hatsune Miku',
+      );
+      expect(AiTagTranslation.disabledTags, contains('角色|Cirno'));
+      expect(AiTagTranslation.disabledTags, contains('可爱'));
+    });
   });
 }

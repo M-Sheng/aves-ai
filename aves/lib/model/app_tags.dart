@@ -1,4 +1,5 @@
 import 'package:aves/model/ai_tag_translation.dart';
+import 'package:aves/model/settings/settings.dart';
 import 'package:aves/services/common/services.dart';
 import 'package:flutter/foundation.dart';
 
@@ -34,6 +35,9 @@ class AppTags with ChangeNotifier {
 
   Future<void> init() async {
     _usageCountsCache = null;
+    if (settings.initialized) {
+      AiTagTranslation.setDisabledTags(settings.aiTaggingDisabledTags);
+    }
     final stored = await localMediaDb.loadAppTags();
     final normalized = <int, Set<String>>{};
     final toSave = <int, String>{};
@@ -85,6 +89,55 @@ class AppTags with ChangeNotifier {
 
   Future<void> addTags(int entryId, Set<String> tags) =>
       addTagsById({entryId: tags});
+
+  /// Permanently blocks [tag]: removes it from every entry, persists the
+  /// disabled list in settings and filters it out of all future tagging,
+  /// manual writes and suggestions.
+  Future<bool> disableTag(String tag) async {
+    final normalized = AiTagTranslation.canonicalizeTag(tag);
+    if (normalized == null) return false;
+    final stored = settings.initialized
+        ? settings.aiTaggingDisabledTags
+        : AiTagTranslation.disabledTags;
+    final disabled = {...stored, normalized}.toList()..sort();
+    if (settings.initialized) {
+      settings.aiTaggingDisabledTags = disabled;
+    }
+    AiTagTranslation.setDisabledTags(disabled);
+    final writes = <int, Set<String>>{};
+    _byEntry.forEach((id, tags) {
+      if (tags.contains(normalized)) {
+        writes[id] = {...tags}..remove(normalized);
+      }
+    });
+    if (writes.isEmpty) {
+      _generation++;
+      notifyListeners();
+    } else {
+      await setTagsById(writes);
+    }
+    return true;
+  }
+
+  /// Removes [tag] from the disabled list so it can be tagged again.
+  Future<bool> enableTag(String tag) async {
+    final normalized = AiTagTranslation.canonicalizeTag(tag);
+    if (normalized == null) return false;
+    final stored = settings.initialized
+        ? settings.aiTaggingDisabledTags
+        : AiTagTranslation.disabledTags;
+    final current = stored
+        .map(AiTagTranslation.canonicalizeTag)
+        .whereType<String>()
+        .toSet();
+    if (!current.remove(normalized)) return false;
+    final disabled = current.toList()..sort();
+    if (settings.initialized) {
+      settings.aiTaggingDisabledTags = disabled;
+    }
+    AiTagTranslation.setDisabledTags(disabled);
+    return true;
+  }
 
   /// Batch variant, used by the tagger so a whole run commits as few times as
   /// possible. An empty set removes the row.

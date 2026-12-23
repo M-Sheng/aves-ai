@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.Base64
 import androidx.core.net.toUri
 import deckers.thibault.aves.channel.streams.darttoplatform.ByteSink
 import deckers.thibault.aves.decoding.ThumbnailFetcher
@@ -34,6 +35,10 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * WD14 image tagger running on the phone.
@@ -101,10 +106,24 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         val error: String?,
     )
 
+    private data class LearnedPrototype(
+        val label: String,
+        val positives: MutableList<ByteArray>,
+        val negatives: MutableList<ByteArray>,
+    )
+
+    private data class LearnedMatch(
+        val positive: List<String>,
+        val negative: List<String>,
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
     private val decodeExecutor = Executors.newSingleThreadExecutor()
     private val generation = AtomicLong(0)
+    private val learningLock = Any()
+    @Volatile
+    private var learnedPrototypes: Map<String, LearnedPrototype>? = null
 
     private var environment: OrtEnvironment? = null
     @Volatile
@@ -145,6 +164,9 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
                 TaggingForegroundService.stop(context)
                 result.success(mapOf("ok" to true))
             }
+            "learnExample" -> run(result) { learnExample(call) }
+            "learningStatus" -> run(result) { learningStatus() }
+            "clearLearning" -> run(result) { clearLearning() }
             "infer" -> {
                 val image = call.argument<ByteArray>("image")
                 val threshold = call.argument<Double>("threshold") ?: 0.35
@@ -452,6 +474,7 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         }
         val defaultThreshold = (call.argument<Double>("threshold") ?: 0.35).toFloat()
         val defaultCharacterThreshold = (call.argument<Double>("characterThreshold") ?: 0.5).toFloat()
+        val learningEnabled = call.argument<Boolean>("learning") == true
         val batchGeneration = generation.incrementAndGet()
         fun isCancelled() = generation.get() != batchGeneration
 
@@ -522,7 +545,12 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
                     continue
                 }
                 val result = try {
-                    val inferred = infer(bitmap, request.threshold, request.characterThreshold)
+                    val inferred = infer(
+                        bitmap,
+                        request.threshold,
+                        request.characterThreshold,
+                        learningEnabled,
+                    )
                     if (inferred["ok"] == true) inferred + ("fetchMs" to fetched.fetchMs) else inferred
                 } catch (t: Throwable) {
                     Log.w(TAG, "batch item inference failed", t)
@@ -603,21 +631,16 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         }
     }
 
-    private fun infer(decoded: Bitmap, threshold: Float, characterThreshold: Float): Map<String, Any> {
-        val currentSession = session ?: return mapOf("ok" to false, "error" to "WD14 模型还没有加载")
-        val currentEnvironment = environment ?: return mapOf("ok" to false, "error" to "ONNX 环境未初始化")
-        val currentInputName = inputName ?: return mapOf("ok" to false, "error" to "模型输入名未知")
-
-        val started = System.nanoTime()
+    private fun scoreBitmap(decoded: Bitmap): FloatArray {
+        val currentSession = session ?: throw IllegalStateException("WD14 模型还没有加载")
+        val currentEnvironment = environment ?: throw IllegalStateException("ONNX 环境未初始化")
+        val currentInputName = inputName ?: throw IllegalStateException("模型输入名未知")
         val tensorData = preprocess(decoded)
         val shape = longArrayOf(1, INPUT_SIZE.toLong(), INPUT_SIZE.toLong(), 3)
-
         OnnxTensor.createTensor(currentEnvironment, FloatBuffer.wrap(tensorData), shape).use { tensor ->
             currentSession.run(mapOf(currentInputName to tensor)).use { output ->
                 val value = output[0]
-                if (value !is OnnxTensor) {
-                    return mapOf("ok" to false, "error" to "模型输出类型不正确")
-                }
+                if (value !is OnnxTensor) throw IllegalStateException("模型输出类型不正确")
                 val buffer = value.floatBuffer
                 if (scoreBuffer.size != buffer.remaining()) {
                     scoreBuffer = FloatArray(buffer.remaining())
@@ -625,42 +648,237 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
                 val scores = scoreBuffer
                 buffer.get(scores)
                 if (scores.size != tagNames.size) {
-                    return mapOf(
-                        "ok" to false,
-                        "error" to "模型输出 ${scores.size} 个值，与标签表 ${tagNames.size} 个不一致",
+                    throw IllegalStateException(
+                        "模型输出 ${scores.size} 个值，与标签表 ${tagNames.size} 个不一致",
                     )
                 }
-
-                val characters = ArrayList<Map<String, Any>>()
-                val general = ArrayList<Map<String, Any>>()
-                val ratings = LinkedHashMap<String, Double>()
-                for (index in characterIndices) {
-                    val score = scores[index]
-                    if (score >= characterThreshold) {
-                        characters.add(entry(tagNames[index], score))
-                    }
-                }
-                for (index in ratingIndices) {
-                    ratings[tagNames[index]] = scores[index].toDouble()
-                }
-                for (index in generalIndices) {
-                    val score = scores[index]
-                    if (score >= threshold) {
-                        general.add(entry(tagNames[index], score))
-                    }
-                }
-                characters.sortByDescending { it["score"] as Double }
-                general.sortByDescending { it["score"] as Double }
-
-                return mapOf(
-                    "ok" to true,
-                    "characters" to characters,
-                    "tags" to general,
-                    "ratings" to ratings,
-                    "ms" to ((System.nanoTime() - started) / 1_000_000L),
-                )
+                return scores
             }
         }
+    }
+
+    private fun infer(
+        decoded: Bitmap,
+        threshold: Float,
+        characterThreshold: Float,
+        learningEnabled: Boolean = false,
+    ): Map<String, Any> {
+        val started = System.nanoTime()
+        val scores = scoreBitmap(decoded)
+        val characters = ArrayList<Map<String, Any>>()
+        val general = ArrayList<Map<String, Any>>()
+        val ratings = LinkedHashMap<String, Double>()
+        for (index in characterIndices) {
+            val score = scores[index]
+            if (score >= characterThreshold) {
+                characters.add(entry(tagNames[index], score))
+            }
+        }
+        for (index in ratingIndices) {
+            ratings[tagNames[index]] = scores[index].toDouble()
+        }
+        for (index in generalIndices) {
+            val score = scores[index]
+            if (score >= threshold) {
+                general.add(entry(tagNames[index], score))
+            }
+        }
+        characters.sortByDescending { it["score"] as Double }
+        general.sortByDescending { it["score"] as Double }
+        val learned = if (learningEnabled) {
+            matchLearned(scores)
+        } else {
+            LearnedMatch(emptyList(), emptyList())
+        }
+        return mapOf(
+            "ok" to true,
+            "characters" to characters,
+            "tags" to general,
+            "ratings" to ratings,
+            "learned" to learned.positive,
+            "suppressed" to learned.negative,
+            "ms" to ((System.nanoTime() - started) / 1_000_000L),
+        )
+    }
+
+    private fun learnExample(call: MethodCall): Map<String, Any> {
+        val args = call.arguments as? Map<*, *>
+            ?: return mapOf("ok" to false, "error" to "缺少学习参数")
+        val label = (args["label"] as? String)?.trim().orEmpty()
+        if (label.isEmpty()) return mapOf("ok" to false, "error" to "缺少标签名")
+        val positive = args["positive"] as? Boolean ?: true
+        val entryRaw = args["entry"] as? Map<*, *>
+            ?: return mapOf("ok" to false, "error" to "缺少图片参数")
+        if (session == null) return mapOf("ok" to false, "error" to "WD14 模型还没有加载")
+        val request = parseEntryRequest(entryRaw, 0.35f, 0.5f)
+        val fetched = fetchThumbnail(request)
+        val bitmap = fetched.bitmap
+        if (bitmap == null) {
+            return mapOf("ok" to false, "error" to (fetched.error ?: "无法获取缩略图"))
+        }
+        val vector = try {
+            quantizeScores(scoreBitmap(bitmap))
+        } finally {
+            if (fetched.ownsBitmap && !bitmap.isRecycled) bitmap.recycle()
+        }
+        synchronized(learningLock) {
+            val map = loadLearnedPrototypes().toMutableMap()
+            val prototype = map[label] ?: LearnedPrototype(label, mutableListOf(), mutableListOf())
+            val list = if (positive) prototype.positives else prototype.negatives
+            list.add(vector)
+            while (list.size > 16) list.removeAt(0)
+            map[label] = prototype
+            saveLearnedPrototypes(map)
+            learnedPrototypes = map
+            return mapOf(
+                "ok" to true,
+                "label" to label,
+                "positive" to prototype.positives.size,
+                "negative" to prototype.negatives.size,
+            )
+        }
+    }
+
+    private fun learningStatus(): Map<String, Any> {
+        val labels = loadLearnedPrototypes().values
+            .sortedBy { it.label }
+            .map {
+                mapOf(
+                    "label" to it.label,
+                    "positive" to it.positives.size,
+                    "negative" to it.negatives.size,
+                )
+            }
+        return mapOf("ok" to true, "labels" to labels)
+    }
+
+    private fun clearLearning(): Map<String, Any> {
+        synchronized(learningLock) {
+            File(modelDir(), "learning.json").delete()
+            learnedPrototypes = emptyMap()
+        }
+        return mapOf("ok" to true)
+    }
+
+    private fun loadLearnedPrototypes(): Map<String, LearnedPrototype> {
+        learnedPrototypes?.let { return it }
+        val file = File(modelDir(), "learning.json")
+        if (!file.exists()) {
+            learnedPrototypes = emptyMap()
+            return emptyMap()
+        }
+        return try {
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val labels = root.optJSONObject("labels") ?: JSONObject()
+            val result = LinkedHashMap<String, LearnedPrototype>()
+            val keys = labels.keys()
+            while (keys.hasNext()) {
+                val label = keys.next()
+                val obj = labels.optJSONObject(label) ?: continue
+                val positives = decodeVectors(obj.optJSONArray("positive"))
+                val negatives = decodeVectors(obj.optJSONArray("negative"))
+                if (positives.isNotEmpty() || negatives.isNotEmpty()) {
+                    result[label] = LearnedPrototype(label, positives, negatives)
+                }
+            }
+            learnedPrototypes = result
+            result
+        } catch (t: Throwable) {
+            Log.w(TAG, "failed to load learned prototypes", t)
+            learnedPrototypes = emptyMap()
+            emptyMap()
+        }
+    }
+
+    private fun saveLearnedPrototypes(prototypes: Map<String, LearnedPrototype>) {
+        val labels = JSONObject()
+        for ((label, prototype) in prototypes) {
+            val obj = JSONObject()
+            obj.put("positive", encodeVectors(prototype.positives))
+            obj.put("negative", encodeVectors(prototype.negatives))
+            labels.put(label, obj)
+        }
+        val root = JSONObject()
+        root.put("version", 1)
+        root.put("labels", labels)
+        File(modelDir(), "learning.json").writeText(root.toString(), Charsets.UTF_8)
+    }
+
+    private fun encodeVectors(vectors: List<ByteArray>): JSONArray {
+        val array = JSONArray()
+        for (vector in vectors) {
+            array.put(Base64.encodeToString(vector, Base64.NO_WRAP))
+        }
+        return array
+    }
+
+    private fun decodeVectors(array: JSONArray?): MutableList<ByteArray> {
+        val vectors = mutableListOf<ByteArray>()
+        if (array == null) return vectors
+        for (index in 0 until array.length()) {
+            val encoded = array.optString(index, "")
+            if (encoded.isEmpty()) continue
+            try {
+                vectors.add(Base64.decode(encoded, Base64.NO_WRAP))
+            } catch (_: Throwable) {
+                // Ignore one corrupt prototype instead of losing the whole file.
+            }
+        }
+        return vectors
+    }
+
+    private fun matchLearned(scores: FloatArray): LearnedMatch {
+        val prototypes = loadLearnedPrototypes()
+        if (prototypes.isEmpty()) return LearnedMatch(emptyList(), emptyList())
+        val current = quantizeScores(scores)
+        val currentNorm = vectorNorm(current)
+        if (currentNorm <= 0.0) return LearnedMatch(emptyList(), emptyList())
+        val positive = ArrayList<String>()
+        val negative = ArrayList<String>()
+        for ((label, prototype) in prototypes) {
+            val positiveScore = prototype.positives.maxOfOrNull {
+                cosine(current, currentNorm, it)
+            } ?: -1.0
+            val negativeScore = prototype.negatives.maxOfOrNull {
+                cosine(current, currentNorm, it)
+            } ?: -1.0
+            if (negativeScore >= 0.86) negative.add(label)
+            if (positiveScore >= 0.82 && positiveScore > negativeScore + 0.02 && negativeScore < 0.86) {
+                positive.add(label)
+            }
+        }
+        return LearnedMatch(positive, negative)
+    }
+
+    private fun quantizeScores(scores: FloatArray): ByteArray {
+        val vector = ByteArray(scores.size)
+        for (index in scores.indices) {
+            vector[index] = (scores[index].coerceIn(0f, 1f) * 255f).roundToInt().toByte()
+        }
+        return vector
+    }
+
+    private fun vectorNorm(vector: ByteArray): Double {
+        var sum = 0.0
+        for (value in vector) {
+            val x = value.toInt() and 0xff
+            sum += x * x
+        }
+        return sqrt(sum)
+    }
+
+    private fun cosine(a: ByteArray, normA: Double, b: ByteArray): Double {
+        if (a.size != b.size) return 0.0
+        var dot = 0.0
+        var normB = 0.0
+        for (index in a.indices) {
+            val x = a[index].toInt() and 0xff
+            val y = b[index].toInt() and 0xff
+            dot += x * y
+            normB += y * y
+        }
+        if (normB <= 0.0) return 0.0
+        return dot / (normA * sqrt(normB))
     }
 
     private fun entry(key: String, score: Float): Map<String, Any> =

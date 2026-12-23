@@ -144,6 +144,62 @@ class OnDeviceWd14Tagger {
     }
   }
 
+  /// Experimental prototype learning.
+  ///
+  /// Stores the WD14 feature vector of [entry] as a positive example for
+  /// [label] (this photo is that character) or as a negative example (this
+  /// photo is not that character). The vector is kept in the app-private
+  /// model directory; the image itself is never stored.
+  static Future<Map<String, dynamic>> learnExample(
+    AvesEntry entry,
+    String label, {
+    required bool positive,
+  }) async {
+    if (!_loaded && !await load()) {
+      throw const AiTaggingException('手机上的 WD14 模型还没有加载。');
+    }
+    final result = await channel.invokeMapMethod<String, dynamic>(
+      'learnExample',
+      {
+        'entry': _entryArguments(
+          entry,
+          threshold: 0.35,
+          characterThreshold: characterReviewThreshold,
+        ),
+        'label': label,
+        'positive': positive,
+      },
+    );
+    if (result == null) throw const AiTaggingException('手机模型没有返回学习结果。');
+    if (result['ok'] != true) {
+      throw AiTaggingException('${result['error'] ?? '本地原型学习失败'}');
+    }
+    return result;
+  }
+
+  /// Lists labels that already have learned positive/negative prototypes.
+  static Future<List<Map<String, dynamic>>> learningStatus() async {
+    try {
+      final result = await channel.invokeMapMethod<String, dynamic>(
+        'learningStatus',
+      );
+      final labels = result?['labels'];
+      if (result?['ok'] != true || labels is! List) return const [];
+      return labels.whereType<Map>().map(Map<String, dynamic>.from).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Drops every learned prototype from the app-private model directory.
+  static Future<void> clearLearning() async {
+    try {
+      await channel.invokeMethod<void>('clearLearning');
+    } catch (_) {
+      // Older native builds do not expose prototype learning.
+    }
+  }
+
   static Future<void> _downloadFromSources(
     List<String> sources,
     File dest,
@@ -266,6 +322,7 @@ class OnDeviceWd14Tagger {
     required double threshold,
     AiTaggingStats? stats,
     bool Function()? isCancelled,
+    bool learning = false,
   }) async {
     if (!_loaded && !await load()) {
       throw const AiTaggingException('手机上的 WD14 模型还没有加载。');
@@ -284,6 +341,7 @@ class OnDeviceWd14Tagger {
           ],
           'threshold': threshold,
           'characterThreshold': characterReviewThreshold,
+          'learning': learning,
         },
       );
       if (result != null) {
@@ -347,6 +405,8 @@ class OnDeviceWd14Tagger {
     int concurrency = 8,
     int saveBatchSize = 16,
     int maxCharacters = defaultMaxCharacters,
+    bool learning = false,
+    Set<String> seriesFilter = const {},
     AiTaggingStats? stats,
     bool Function()? isCancelled,
     void Function(int done, int total)? onProgress,
@@ -389,6 +449,7 @@ class OnDeviceWd14Tagger {
           threshold: threshold,
           stats: stats,
           isCancelled: isCancelled,
+          learning: learning,
         );
         final raws = batch.results;
         for (var index = 0; index < raws.length; index++) {
@@ -402,6 +463,7 @@ class OnDeviceWd14Tagger {
               entry.id,
               raw,
               maxCharacters: characterLimit,
+              seriesFilter: seriesFilter,
             );
           } else {
             outcome = AiTaggingOutcome(
@@ -449,7 +511,21 @@ class OnDeviceWd14Tagger {
     int entryId,
     Map<String, dynamic> raw, {
     int maxCharacters = defaultMaxCharacters,
+    Set<String> seriesFilter = const {},
   }) {
+    final suppressedLabels = <String>{};
+    final suppressedRaw = raw['suppressed'];
+    if (suppressedRaw is List) {
+      for (final item in suppressedRaw) {
+        if (item is! String) continue;
+        final normalized = AiTagTranslation.normalizeTag(item);
+        final label = normalized == null
+            ? null
+            : AiTagTranslation.characterLabelOf(normalized);
+        if (label != null) suppressedLabels.add(label);
+      }
+    }
+
     final characterItems = <String, Map<String, dynamic>>{};
     for (final item
         in (raw['characters'] as List? ?? const []).whereType<Map>().map(
@@ -465,17 +541,48 @@ class OnDeviceWd14Tagger {
       final label = normalized.startsWith(prefix)
           ? normalized.substring(prefix.length)
           : normalized;
+      if (suppressedLabels.contains(label)) continue;
       final score = (item['score'] as num?) ?? 0;
       final previous = characterItems[label];
       if (previous == null || score > ((previous['score'] as num?) ?? 0)) {
         characterItems[label] = {...item, '_canonicalLabel': label};
       }
     }
-    final charactersRaw = characterItems.values.toList()
-      ..sort(
-        (a, b) =>
-            ((b['score'] as num?) ?? 0).compareTo((a['score'] as num?) ?? 0),
-      );
+
+    final learnedRaw = raw['learned'];
+    if (learnedRaw is List) {
+      for (final item in learnedRaw) {
+        if (item is! String) continue;
+        final normalized = AiTagTranslation.normalizeTag(item);
+        if (normalized == null) continue;
+        final label = AiTagTranslation.characterLabelOf(normalized);
+        if (label == null || suppressedLabels.contains(label)) continue;
+        final previous = characterItems[label];
+        if (previous == null || ((previous['score'] as num?) ?? 0) < 1.0) {
+          characterItems[label] = {
+            'key': label,
+            'score': 1.0,
+            '_canonicalLabel': label,
+            '_learned': true,
+          };
+        }
+      }
+    }
+
+    final charactersRaw =
+        characterItems.values
+            .where(
+              (item) => AiTagTranslation.matchesSeriesFilter(
+                '${AiTagTranslation.characterRoot}|${item['_canonicalLabel']}',
+                seriesFilter,
+              ),
+            )
+            .toList()
+          ..sort(
+            (a, b) => ((b['score'] as num?) ?? 0).compareTo(
+              (a['score'] as num?) ?? 0,
+            ),
+          );
     final generalRaw =
         (raw['tags'] as List? ?? const [])
             .whereType<Map>()

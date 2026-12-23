@@ -286,4 +286,133 @@ void main() {
     expect(backgroundStarts, 1);
     expect(backgroundStops, 1);
   });
+
+  test('applies learned positives, negatives and source filtering', () {
+    final outcome = OnDeviceWd14Tagger.outcomeFromRaw(20, {
+      'characters': [
+        {'key': 'hakurei_reimu_(touhou)', 'score': 0.93},
+        {'key': 'cirno', 'score': 0.91},
+        {'key': 'hatsune_miku_(vocaloid)', 'score': 0.90},
+      ],
+      'tags': const [],
+      'ratings': const {},
+      'learned': ['角色|Chirizuka Ubame', '角色|Hatsune Miku'],
+      'suppressed': ['角色|Cirno'],
+    });
+    expect(outcome.characters, {
+      'Hakurei Reimu',
+      'Hatsune Miku',
+      'Chirizuka Ubame',
+    });
+    expect(outcome.tags, isNot(contains('角色|Cirno')));
+
+    final touhouOnly = OnDeviceWd14Tagger.outcomeFromRaw(
+      21,
+      {
+        'characters': [
+          {'key': 'hakurei_reimu_(touhou)', 'score': 0.93},
+          {'key': 'hatsune_miku_(vocaloid)', 'score': 0.90},
+        ],
+        'tags': const [],
+        'ratings': const {},
+        'learned': ['角色|Chirizuka Ubame'],
+        'suppressed': const [],
+      },
+      seriesFilter: {'东方Project'},
+    );
+    expect(touhouOnly.characters, {'Hakurei Reimu', 'Chirizuka Ubame'});
+  });
+
+  test(
+    'batch tagging forwards the learning flag and parses learned results',
+    () async {
+      Map<String, dynamic>? batchArgs;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
+        call,
+      ) async {
+        switch (call.method) {
+          case 'unload':
+          case 'beginBackground':
+          case 'endBackground':
+            return {'ok': true};
+          case 'load':
+            return {'ok': true, 'tags': 10861, 'backend': 'CPU'};
+          case 'inferBatch':
+            batchArgs = Map<String, dynamic>.from(call.arguments as Map);
+            return {
+              'ok': true,
+              'results': [
+                {
+                  'ok': true,
+                  'fetchMs': 1,
+                  'ms': 2,
+                  'characters': [],
+                  'tags': [],
+                  'ratings': {},
+                  'learned': ['角色|Chirizuka Ubame'],
+                  'suppressed': [],
+                },
+              ],
+            };
+          default:
+            return null;
+        }
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          OnDeviceWd14Tagger.channel,
+          null,
+        ),
+      );
+      await OnDeviceWd14Tagger.unload();
+
+      final outcomes = await OnDeviceWd14Tagger.tag(
+        [_entry(300)],
+        extentDip: 256,
+        threshold: 0.35,
+        learning: true,
+        seriesFilter: {'东方Project'},
+      );
+      expect(batchArgs?['learning'], isTrue);
+      expect(outcomes.single.characters, {'Chirizuka Ubame'});
+    },
+  );
+
+  test('learnExample sends the canonical label and polarity', () async {
+    Map<dynamic, dynamic>? learnArgs;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
+      call,
+    ) async {
+      switch (call.method) {
+        case 'unload':
+          return {'ok': true};
+        case 'load':
+          return {'ok': true, 'tags': 10861, 'backend': 'CPU'};
+        case 'learnExample':
+          learnArgs = Map<dynamic, dynamic>.from(call.arguments as Map);
+          return {'ok': true, 'positive': 1, 'negative': 0};
+        default:
+          return null;
+      }
+    });
+    addTearDown(
+      () =>
+          messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, null),
+    );
+    await OnDeviceWd14Tagger.unload();
+
+    final result = await OnDeviceWd14Tagger.learnExample(
+      _entry(301),
+      '角色|Chirizuka Ubame',
+      positive: true,
+    );
+    expect(result['positive'], 1);
+    expect(learnArgs?['label'], '角色|Chirizuka Ubame');
+    expect(learnArgs?['positive'], isTrue);
+    expect((learnArgs?['entry'] as Map)['targetPixels'], 256);
+  });
 }

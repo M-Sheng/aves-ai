@@ -70,4 +70,27 @@ mixin AiTaggingSettings on SettingsAccess {
 
   set aiTaggingUseOnDevice(bool newValue) =>
       set(SettingKeys.aiTaggingUseOnDeviceKey, newValue);
+
+  /// Experimental test build: learn extra character labels from examples
+  /// already in the library and suppress labels the user marked as wrong.
+  bool get aiTaggingLearningEnabled =>
+      getBool(SettingKeys.aiTaggingLearningEnabledKey) ?? true;
+
+  set aiTaggingLearningEnabled(bool newValue) =>
+      set(SettingKeys.aiTaggingLearningEnabledKey, newValue);
+
+  /// Character tags the user permanently blocked. They are removed from the
+  /// library, skipped by suggestions and never published by tagging again.
+  List<String> get aiTaggingDisabledTags =>
+      getStringList(SettingKeys.aiTaggingDisabledTagsKey) ?? const [];
+
+  set aiTaggingDisabledTags(List<String> newValue) =>
+      set(SettingKeys.aiTaggingDisabledTagsKey, newValue);
+
+  /// Selected source groups (e.g. `东方Project`, `原神`). Empty means all.
+  List<String> get aiTaggingSeriesFilter =>
+      getStringList(SettingKeys.aiTaggingSeriesFilterKey) ?? const [];
+
+  set aiTaggingSeriesFilter(List<String> newValue) =>
+      set(SettingKeys.aiTaggingSeriesFilterKey, newValue);
 }

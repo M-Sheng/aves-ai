@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:aves/model/ai_experimental_tags.dart';
 import 'package:aves/model/ai_tag_translation.dart';
 import 'package:aves/model/app_tags.dart';
 import 'package:aves/model/app_vector.dart';
@@ -9,6 +10,7 @@ import 'package:aves/model/entry/entry.dart';
 import 'package:aves/model/entry/extensions/props.dart';
 import 'package:aves/model/settings/settings.dart';
 import 'package:aves/services/ai_tagging_service.dart';
+import 'package:aves/services/character_lookup_service.dart';
 import 'package:aves/services/on_device_wd14_tagger.dart';
 import 'package:aves/widgets/dialogs/aves_confirmation_dialog.dart';
 import 'package:material_ui/material_ui.dart';
@@ -41,10 +43,12 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   bool _skipTagged = true;
   bool _running = false;
   bool _stopRequested = false;
+  bool _learning = false;
   bool _deviceInstalled = false;
   bool _installingDeviceModel = false;
   double _installProgress = 0;
   String? _deviceModelError;
+  List<Map<String, dynamic>> _learningLabels = const [];
   int _done = 0;
   int _total = 0;
   int _tagEditorImageIndex = 0;
@@ -60,6 +64,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     _manualTagsController = TextEditingController();
     _images = widget.entries.where((e) => e.isImage).toList(growable: false);
     unawaited(_refreshDeviceModel());
+    unawaited(_refreshLearningStatus());
   }
 
   @override
@@ -88,6 +93,158 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       _deviceInstalled = installed;
       _deviceModelError = null;
     });
+  }
+
+  bool get _canUseDeviceLearning =>
+      settings.aiTaggingUseOnDevice && settings.aiTaggingLearningEnabled;
+
+  Future<void> _refreshLearningStatus() async {
+    final labels = await OnDeviceWd14Tagger.learningStatus();
+    if (!mounted) return;
+    setState(() => _learningLabels = labels);
+  }
+
+  Future<bool> _learnPrototype(
+    AvesEntry entry,
+    String tag, {
+    required bool positive,
+  }) async {
+    if (!_canUseDeviceLearning || !AiTagTranslation.isCharacterTag(tag)) {
+      return false;
+    }
+    setState(() => _learning = true);
+    try {
+      final result = await OnDeviceWd14Tagger.learnExample(
+        entry,
+        tag,
+        positive: positive,
+      );
+      final shown = AiTagTranslation.display(
+        tag,
+        chinese: settings.aiTaggingUseChinese,
+      );
+      final positives = (result['positive'] as num?)?.toInt() ?? 0;
+      final negatives = (result['negative'] as num?)?.toInt() ?? 0;
+      _say(
+        '${positive ? '正样本' : '负样本'}已保存到本地原型：$shown'
+        '（$positives 正 / $negatives 负）',
+      );
+      unawaited(_refreshLearningStatus());
+      return true;
+    } catch (error) {
+      _say('本地原型学习失败：${AiTaggingService.describeError(error)}');
+      return false;
+    } finally {
+      if (mounted) setState(() => _learning = false);
+    }
+  }
+
+  Future<void> _offerLearningForNewCharacters(
+    AvesEntry example,
+    Iterable<String> addedTags,
+  ) async {
+    if (!_canUseDeviceLearning) return;
+    final unknown = addedTags
+        .where(
+          (tag) =>
+              AiTagTranslation.isCharacterTag(tag) &&
+              !AiTagTranslation.isKnownCharacter(tag),
+        )
+        .toList(growable: false);
+    if (unknown.isEmpty) return;
+    final shown = unknown
+        .map(
+          (tag) => AiTagTranslation.display(
+            tag,
+            chinese: settings.aiTaggingUseChinese,
+          ),
+        )
+        .join('、');
+    final confirmed = await showConfirmationDialog(
+      context: context,
+      message:
+          '「$shown」不在内置标签库里。\n\n'
+          '是否把这张图片保存为该角色的本地原型样本？\n'
+          '只记录手机本地的模型特征，不上传图片，也不改原始 ONNX 权重。'
+          '以后遇到相似图片时，测试版可以自动补上这个新角色标签。',
+      ok: '保存并学习',
+      cancel: '先不学习',
+    );
+    if (!confirmed || !mounted) return;
+    for (final tag in unknown) {
+      await _learnPrototype(example, tag, positive: true);
+    }
+  }
+
+  Future<void> _clearLearning() async {
+    if (_learningLabels.isEmpty) {
+      _say('还没有可清除的本地学习数据。');
+      return;
+    }
+    final confirmed = await showConfirmationDialog(
+      context: context,
+      message:
+          '清除测试版保存的全部本地原型学习数据？\n\n'
+          '只删除 ${_learningLabels.length} 个标签的本地特征样本，'
+          '不会删除照片、图库标签或已下载的 WD14 模型。',
+      ok: '清除学习数据',
+      cancel: '取消',
+    );
+    if (!confirmed) return;
+    await OnDeviceWd14Tagger.clearLearning();
+    if (!mounted) return;
+    setState(() => _learningLabels = const []);
+    _say('已清除全部本地原型学习数据。');
+  }
+
+  Future<void> _manageDisabledTags() async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final disabled = AiTagTranslation.disabledTags.toList()..sort();
+          return AlertDialog(
+            title: const Text('已禁用的标签'),
+            content: SizedBox(
+              width: double.maxFinite,
+              height: 300,
+              child: disabled.isEmpty
+                  ? const Center(child: Text('目前没有禁用的标签。'))
+                  : ListView.builder(
+                      itemCount: disabled.length,
+                      itemBuilder: (context, index) {
+                        final tag = disabled[index];
+                        return ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            AiTagTranslation.display(
+                              tag,
+                              chinese: settings.aiTaggingUseChinese,
+                            ),
+                          ),
+                          trailing: TextButton(
+                            onPressed: () async {
+                              await appTags.enableTag(tag);
+                              setDialogState(() {});
+                              if (mounted) setState(() {});
+                            },
+                            child: const Text('恢复'),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('关闭'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _installDeviceModel() async {
@@ -183,6 +340,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     // and shipped so the server can throw the extra pixels away. The extent is
     // in DIP and the platform multiplies it back by the ratio, hence the division.
     final extentDip = max(1.0, 448 / MediaQuery.of(context).devicePixelRatio);
+    final seriesFilter = settings.aiTaggingSeriesFilter.toSet();
     var tagged = 0, empty = 0, failed = 0;
     final stats = AiTaggingStats();
     try {
@@ -200,7 +358,13 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
           }
           final vector = outcome.vector;
           if (vector != null) vectors[outcome.entryId] = vector;
-          final selection = outcome.selectTags(includeGeneral: _includeGeneral);
+          final selection = outcome
+              .selectTags(includeGeneral: _includeGeneral)
+              .where(
+                (tag) =>
+                    AiTagTranslation.matchesSeriesFilter(tag, seriesFilter),
+              )
+              .toSet();
           if (selection.isEmpty) {
             empty++;
             continue;
@@ -228,6 +392,8 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
           threshold: settings.aiTaggingMinScore,
           concurrency: settings.aiTaggingConcurrency,
           maxCharacters: settings.aiTaggingMaxCharacters,
+          learning: _canUseDeviceLearning,
+          seriesFilter: seriesFilter,
           stats: stats,
           isCancelled: () => _stopRequested,
           onProgress: (done, total) {
@@ -325,11 +491,64 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   }
 
   Future<void> _deleteEntryTag(AvesEntry entry, String tag) async {
+    final shown = AiTagTranslation.display(
+      tag,
+      chinese: settings.aiTaggingUseChinese,
+    );
+    final canTellModel =
+        _canUseDeviceLearning && AiTagTranslation.isCharacterTag(tag);
+    final action = await showDialog<_TagDeleteAction>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('删除标签：$shown'),
+        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('仅删除这个标签'),
+              subtitle: const Text('只从这张图片移除'),
+              onTap: () => Navigator.pop(context, _TagDeleteAction.remove),
+            ),
+            if (canTellModel)
+              ListTile(
+                leading: const Icon(Icons.psychology_alt_outlined),
+                title: const Text('删除并告诉模型不是这个角色'),
+                subtitle: const Text('记录负样本，减少以后误报（测试版）'),
+                onTap: () =>
+                    Navigator.pop(context, _TagDeleteAction.removeAndTellModel),
+              ),
+            ListTile(
+              leading: const Icon(Icons.block),
+              title: const Text('删除并永久禁用此标签'),
+              subtitle: const Text('从图库清除，以后不再自动打这个标签'),
+              onTap: () =>
+                  Navigator.pop(context, _TagDeleteAction.removeAndDisable),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (action == null || !mounted) return;
+    if (action == _TagDeleteAction.removeAndDisable) {
+      await appTags.disableTag(tag);
+      _say('已删除并永久禁用标签：$shown');
+      if (mounted) setState(() {});
+      return;
+    }
     final tags = {...appTags.tagsOf(entry.id)}..remove(tag);
     await appTags.setTagsById({entry.id: tags});
-    _say(
-      '已从 ${entry.fileNameWithoutExtension ?? '当前图片'} 删除标签：${AiTagTranslation.display(tag, chinese: settings.aiTaggingUseChinese)}',
-    );
+    _say('已从 ${entry.fileNameWithoutExtension ?? '当前图片'} 删除标签：$shown');
+    if (action == _TagDeleteAction.removeAndTellModel) {
+      await _learnPrototype(entry, tag, positive: false);
+    }
   }
 
   Future<String?> _askTagName({
@@ -367,6 +586,8 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       '已给 ${entry.fileNameWithoutExtension ?? '当前图片'} 添加标签：'
       '${AiTagTranslation.display(tag, chinese: settings.aiTaggingUseChinese)}',
     );
+    if (!mounted) return;
+    await _offerLearningForNewCharacters(entry, {tag});
   }
 
   Future<void> _renameEntryTag(AvesEntry entry, String tag) async {
@@ -390,6 +611,46 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       '已把标签 ${AiTagTranslation.display(tag, chinese: settings.aiTaggingUseChinese)} '
       '改成 ${AiTagTranslation.display(replacement, chinese: settings.aiTaggingUseChinese)}',
     );
+    if (!mounted || !_canUseDeviceLearning) return;
+    final oldIsCharacter = AiTagTranslation.isCharacterTag(tag);
+    final newIsCharacter = AiTagTranslation.isCharacterTag(replacement);
+    if (!oldIsCharacter && !newIsCharacter) return;
+    final notes = <String>[
+      if (oldIsCharacter)
+        '旧标签「${AiTagTranslation.display(tag, chinese: settings.aiTaggingUseChinese)}」'
+            '记作负样本（这张图片不是该角色）',
+      if (newIsCharacter)
+        '新标签「${AiTagTranslation.display(replacement, chinese: settings.aiTaggingUseChinese)}」'
+            '记作正样本（这张图片是该角色）',
+    ];
+    final confirmed = await showConfirmationDialog(
+      context: context,
+      message:
+          '要让测试版本地模型从这次标签修改中学习吗？\n\n'
+          '${notes.join('\n')}\n\n'
+          '只保存手机本地的模型特征，不上传图片，也不改原始 ONNX 权重。',
+      ok: '更新本地学习',
+      cancel: '暂不更新',
+    );
+    if (!confirmed || !mounted) return;
+    if (oldIsCharacter) await _learnPrototype(entry, tag, positive: false);
+    if (newIsCharacter) {
+      await _learnPrototype(entry, replacement, positive: true);
+    }
+  }
+
+  Future<void> _lookupEntryTag(AvesEntry entry, String tag) async {
+    final action = await showDialog<_LookupAction>(
+      context: context,
+      builder: (context) =>
+          _CharacterLookupDialog(tag: tag, canLearn: _canUseDeviceLearning),
+    );
+    if (action == null || !mounted) return;
+    if (action == _LookupAction.learnPositive) {
+      await _learnPrototype(entry, tag, positive: true);
+    } else if (action == _LookupAction.learnNegative) {
+      await _learnPrototype(entry, tag, positive: false);
+    }
   }
 
   Future<void> _clearEntryTags(AvesEntry entry) async {
@@ -533,6 +794,14 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (AiTagTranslation.isCharacterTag(tag))
+                        IconButton(
+                          tooltip: '联网搜索角色资料',
+                          onPressed: _running || _learning
+                              ? null
+                              : () => _lookupEntryTag(entry, tag),
+                          icon: const Icon(Icons.travel_explore),
+                        ),
                       IconButton(
                         tooltip: '修改标签',
                         onPressed: _running
@@ -812,6 +1081,109 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
             ],
           ),
           const Divider(height: 32),
+          Text('测试版实验功能', style: theme.textTheme.titleMedium),
+          Text('以下能力只用于独立测试版，正式版不包含本地原型学习。', style: theme.textTheme.bodySmall),
+          SwitchListTile(
+            key: const ValueKey('ai-learning-switch'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            value: settings.aiTaggingLearningEnabled,
+            onChanged: _running
+                ? null
+                : (value) =>
+                      setState(() => settings.aiTaggingLearningEnabled = value),
+            title: const Text('本地原型学习（自优化）'),
+            subtitle: const Text(
+              '给未知角色添加标签后保存本机特征样本；删错标签时可记为负样本。'
+              '不上传图片，也不改原始 ONNX 权重。',
+            ),
+          ),
+          if (settings.aiTaggingLearningEnabled)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _learningLabels.isEmpty
+                        ? '还没有本地学习样本'
+                        : '已学习 ${_learningLabels.length} 个标签：'
+                              '${_learningLabels.take(4).map((item) => AiTagTranslation.display('${item['label'] ?? ''}', chinese: settings.aiTaggingUseChinese)).join('、')}'
+                              '${_learningLabels.length > 4 ? '…' : ''}',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey('ai-clear-learning'),
+                  onPressed: _running || _learning || _learningLabels.isEmpty
+                      ? null
+                      : _clearLearning,
+                  child: const Text('清除学习数据'),
+                ),
+              ],
+            ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Text('角色来源大分类筛选', style: theme.textTheme.titleSmall),
+              ),
+              if (settings.aiTaggingSeriesFilter.isNotEmpty)
+                TextButton(
+                  onPressed: _running
+                      ? null
+                      : () => setState(
+                          () => settings.aiTaggingSeriesFilter = const [],
+                        ),
+                  child: const Text('清空筛选'),
+                ),
+            ],
+          ),
+          Text(
+            '不选 = 识别全部；选中后只会打出所选大分类里的角色标签，普通标签不受影响。',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final series in aiCharacterSeriesOptions)
+                FilterChip(
+                  key: ValueKey('ai-series-chip-$series'),
+                  label: Text(series),
+                  selected: settings.aiTaggingSeriesFilter.contains(series),
+                  onSelected: _running
+                      ? null
+                      : (selected) {
+                          final next = settings.aiTaggingSeriesFilter.toSet();
+                          if (selected) {
+                            next.add(series);
+                          } else {
+                            next.remove(series);
+                          }
+                          setState(
+                            () =>
+                                settings.aiTaggingSeriesFilter = next.toList()
+                                  ..sort(),
+                          );
+                        },
+                ),
+            ],
+          ),
+          if (AiTagTranslation.disabledTags.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton.icon(
+                key: const ValueKey('ai-disabled-tags-manager'),
+                onPressed: _running ? null : _manageDisabledTags,
+                icon: const Icon(Icons.block),
+                label: Text(
+                  '管理已禁用的标签（${AiTagTranslation.disabledTags.length}）',
+                ),
+              ),
+            ),
+          ],
+          const Divider(height: 32),
           Text('手动添加标签', style: theme.textTheme.titleMedium),
           const SizedBox(height: 8),
           TextField(
@@ -888,6 +1260,108 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+enum _TagDeleteAction { remove, removeAndTellModel, removeAndDisable }
+
+enum _LookupAction { learnPositive, learnNegative }
+
+class _CharacterLookupDialog extends StatefulWidget {
+  final String tag;
+  final bool canLearn;
+
+  const new({required this.tag, required this.canLearn});
+
+  @override
+  State<_CharacterLookupDialog> createState() => _CharacterLookupDialogState();
+}
+
+class _CharacterLookupDialogState extends State<_CharacterLookupDialog> {
+  late final Future<CharacterLookupResult?> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = CharacterLookupService.lookup(widget.tag);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: const Text('联网搜索角色资料'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: FutureBuilder<CharacterLookupResult?>(
+          future: _future,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Row(
+                children: [
+                  SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  SizedBox(width: 12),
+                  Expanded(child: Text('正在查询公开百科…')),
+                ],
+              );
+            }
+            final result = snapshot.data;
+            if (result == null) {
+              return const Text('暂时没查到公开资料。\n可以确认角色名后，用当前图片保存本地原型样本。');
+            }
+            return SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    AiTagTranslation.display(
+                      widget.tag,
+                      chinese: settings.aiTaggingUseChinese,
+                    ),
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '${result.title} · ${result.source}',
+                    style: theme.textTheme.labelMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(result.summary),
+                  const SizedBox(height: 8),
+                  Text(
+                    '只发送角色名查询公开百科；图片和本地标签不会上传。',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+      actions: [
+        if (widget.canLearn)
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, _LookupAction.learnNegative),
+            child: const Text('不是此角色（负样本）'),
+          ),
+        if (widget.canLearn)
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, _LookupAction.learnPositive),
+            child: const Text('是此角色（正样本）'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('关闭'),
+        ),
+      ],
     );
   }
 }
