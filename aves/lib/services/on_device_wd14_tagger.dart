@@ -362,17 +362,15 @@ class OnDeviceWd14Tagger {
     final inferenceBatchSize = concurrency.clamp(1, 16).toInt();
     final saveSize = saveBatchSize.clamp(4, 64);
     final saveBatch = <AiTaggingOutcome>[];
-    Future<void>? saveInFlight;
     Future<void> flushSave() async {
       if (onOutcomes == null) {
         saveBatch.clear();
         return;
       }
-      if (saveInFlight != null) await saveInFlight;
       if (saveBatch.isEmpty) return;
       final batch = List<AiTaggingOutcome>.of(saveBatch);
       saveBatch.clear();
-      saveInFlight = onOutcomes(batch);
+      await onOutcomes(batch);
     }
 
     final characterLimit = maxCharacters.clamp(1, maxCharactersLimit);
@@ -418,11 +416,13 @@ class OnDeviceWd14Tagger {
         onProgress?.call(cursor, images.length);
         if (batch.cancelled || (isCancelled?.call() ?? false)) break;
       }
-      await flushSave();
-      if (saveInFlight != null) await saveInFlight;
       return outcomes;
     } finally {
-      if (backgroundStarted) await _endBackgroundTagging();
+      try {
+        await flushSave();
+      } finally {
+        if (backgroundStarted) await _endBackgroundTagging();
+      }
     }
   }
 

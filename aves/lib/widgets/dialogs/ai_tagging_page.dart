@@ -12,6 +12,7 @@ import 'package:aves/services/ai_tagging_service.dart';
 import 'package:aves/services/on_device_wd14_tagger.dart';
 import 'package:aves/widgets/dialogs/aves_confirmation_dialog.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sqflite/sqflite.dart' as sql;
 
 /// Runs the external tagger over [entries] and stores the answers in Aves' own
 /// database. Nothing here touches the media files.
@@ -38,6 +39,41 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       ? settings.aiTaggingConcurrency
       : 8;
 
+  // Tags already persist in the metadata DB. Remember successful empty
+  // results separately so a character-free image is not inferred forever.
+  static Future<sql.Database> _history() => sql.openDatabase(
+    'tagging_progress.db',
+    version: 1,
+    onCreate: (db, _) => db.execute(
+      'CREATE TABLE empty_results (id INTEGER PRIMARY KEY, modified INTEGER, profile TEXT NOT NULL)',
+    ),
+  );
+
+  String get _profile => '${settings.aiTaggingUseOnDevice ? "wd14" : "server"}:${settings.aiTaggingMinScore}:$_includeGeneral:${settings.aiTaggingMaxCharacters}';
+  final _emptyResults = <int, (int?, String)>{};
+  late final Future<void> _ready;
+  bool _leaving = false;
+
+  bool _skip(AvesEntry e, String profile) => _skipTagged && (appTags.tagsOf(e.id).isNotEmpty || _emptyResults[e.id] == (e.dateModifiedMillis, profile));
+
+  void _recount() {
+    _total = _images.length;
+    final profile = _profile;
+    _done = _images.where((e) => _skip(e, profile)).length;
+  }
+
+  Future<void> _restore() async {
+    try {
+      final rows = await (await _history()).query('empty_results');
+      for (final row in rows) {
+        _emptyResults[row['id'] as int] = (row['modified'] as int?, row['profile'] as String);
+      }
+    } catch (_) {
+      _say('未能读取进度，仍可按已有标签跳过图片。');
+    }
+    if (mounted) setState(_recount);
+  }
+
   bool _skipTagged = true;
   bool _running = false;
   bool _stopRequested = false;
@@ -59,6 +95,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     _tokenController = TextEditingController(text: settings.aiTaggingToken);
     _manualTagsController = TextEditingController();
     _images = widget.entries.where((e) => e.isImage).toList(growable: false);
+    _ready = _restore();
     unawaited(_refreshDeviceModel());
   }
 
@@ -163,9 +200,12 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   Future<void> _run() async {
     settings.aiTaggingServer = _serverController.text.trim();
     settings.aiTaggingToken = _tokenController.text.trim();
-    final entries = _images
-        .where((e) => !_skipTagged || appTags.tagsOf(e.id).isEmpty)
-        .toList();
+    await _ready;
+    if (!mounted || _running) return;
+    _recount();
+    final profile = _profile;
+    final entries = _images.where((e) => !_skip(e, profile)).toList();
+    final modified = {for (final e in entries) e.id: e.dateModifiedMillis};
     if (entries.isEmpty) {
       _say('没有需要处理的图片。');
       return;
@@ -173,8 +213,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     setState(() {
       _running = true;
       _stopRequested = false;
-      _done = 0;
-      _total = entries.length;
+      _leaving = false;
       _log.clear();
     });
     _say('开始处理 ${entries.length} 张图片…');
@@ -212,6 +251,25 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
         // Vectors are stored even when no tag was published: a photo the tagger
         // had nothing to say about is still searchable by meaning.
         if (vectors.isNotEmpty) await appVectors.saveById(vectors);
+        final successful = outcomes.where((o) => o.ok).toList();
+        if (successful.isEmpty) return;
+        final batch = (await _history()).batch();
+        for (final o in successful) {
+          if (writes.containsKey(o.entryId)) {
+            batch.delete('empty_results', where: 'id = ?', whereArgs: [o.entryId]);
+          } else {
+            batch.insert('empty_results', {'id': o.entryId, 'modified': modified[o.entryId], 'profile': profile}, conflictAlgorithm: sql.ConflictAlgorithm.replace);
+          }
+        }
+        await batch.commit(noResult: true);
+        for (final o in successful) {
+          if (writes.containsKey(o.entryId)) {
+            _emptyResults.remove(o.entryId);
+          } else {
+            _emptyResults[o.entryId] = (modified[o.entryId], profile);
+          }
+        }
+        if (mounted) setState(() => _done += successful.length);
       }
 
       if (settings.aiTaggingUseOnDevice) {
@@ -230,9 +288,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
           maxCharacters: settings.aiTaggingMaxCharacters,
           stats: stats,
           isCancelled: () => _stopRequested,
-          onProgress: (done, total) {
-            if (mounted) setState(() => _done = done);
-          },
           onOutcomes: save,
         );
       } else {
@@ -255,9 +310,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
           isCancelled: () => _stopRequested,
           onNotice: _say,
           onOutcomes: save,
-          onProgress: (done, total) {
-            if (mounted) setState(() => _done = done);
-          },
         );
       }
       _say('完成：$tagged 张写了标签，$empty 张没认出来，$failed 张失败。');
@@ -270,7 +322,18 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
         _say('已经存下来的：$tagged 张写了标签，$empty 张没认出来，$failed 张失败。');
       }
     } finally {
-      if (mounted) setState(() => _running = false);
+      if (mounted) {
+        setState(() {
+          _running = false;
+          _skipTagged = true;
+          _recount();
+        });
+        if (_leaving) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && ModalRoute.of(context)?.isCurrent == true) Navigator.of(context).pop();
+          });
+        }
+      }
     }
   }
 
@@ -593,13 +656,30 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     if (!confirmed) return;
 
     final count = appTags.entryCount;
+    await _ready;
     await appTags.clear();
+    await (await _history()).delete('empty_results');
+    _emptyResults.clear();
+    _recount();
     _say('已清除 $count 张图片的全部 App 标签。');
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    return PopScope(
+      canPop: !_running,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && _running) {
+          _leaving = true;
+          unawaited(_requestStop());
+        }
+      },
+      child: _buildPage(theme),
+    );
+  }
+
+  Widget _buildPage(ThemeData theme) {
     return Scaffold(
       appBar: AppBar(title: const Text('AI 打标签')),
       body: ListView(
@@ -613,7 +693,10 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
             onChanged: _running || _installingDeviceModel
                 ? null
                 : (value) {
-                    setState(() => settings.aiTaggingUseOnDevice = value);
+                    setState(() {
+                      settings.aiTaggingUseOnDevice = value;
+                      _recount();
+                    });
                     unawaited(_refreshDeviceModel());
                   },
             title: const Text('手机本机识别（无需电脑）'),
@@ -723,6 +806,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                 ? null
                 : (v) => setState(() {
                     settings.aiTaggingIncludeGeneral = v != true;
+                    _recount();
                   }),
             title: const Text('只标角色（推荐）'),
             subtitle: const Text('关掉则连场景、服饰等普通标签一起标'),
@@ -734,8 +818,12 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
             value: _skipTagged,
             onChanged: _running
                 ? null
-                : (v) => setState(() => _skipTagged = v == true),
+                : (v) => setState(() {
+                    _skipTagged = v == true;
+                    _recount();
+                  }),
             title: const Text('跳过已经有标签的图片'),
+            subtitle: const Text('也跳过相同模式下已识别但没有标签的图片。取消勾选可全部重跑。'),
           ),
           Row(
             children: [
@@ -747,7 +835,10 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                     ? null
                     : (v) {
                         if (v != null) {
-                          setState(() => settings.aiTaggingMaxCharacters = v);
+                          setState(() {
+                            settings.aiTaggingMaxCharacters = v;
+                            _recount();
+                          });
                         }
                       },
                 items: [
@@ -781,7 +872,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
             ],
           ),
           const SizedBox(height: 8),
-          if (_running)
+          if (_running || _done > 0)
             Column(
               children: [
                 LinearProgressIndicator(
@@ -799,6 +890,8 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                 child: Text(
                   _running
                       ? '正在打标签…'
+                      : _done > 0 && _done < _total
+                      ? '继续（剩余 ${_total - _done} 张）'
                       : settings.aiTaggingUseOnDevice
                       ? '开始本地打标签'
                       : '开始打标签',

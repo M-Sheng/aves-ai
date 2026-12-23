@@ -1,3 +1,4 @@
+import 'package:aves/model/app_vector.dart';
 import 'package:aves/model/covers.dart';
 import 'package:aves/model/db/db.dart';
 import 'package:aves/model/dynamic_albums.dart';
@@ -14,6 +15,22 @@ import 'package:test/fake.dart';
 class FakeAvesDb extends Fake implements LocalMediaDb {
   static int _lastId = 0;
   final Map<int, String> appTags = {};
+  final Map<int, AppVector> _vectors = {};
+
+  @override
+  Future<Map<int, AppVector>> loadAppVectors() => SynchronousFuture({..._vectors});
+
+  @override
+  Future<void> saveAppVectors(Map<int, AppVector> rows) {
+    _vectors.addAll(rows);
+    return SynchronousFuture(null);
+  }
+
+  @override
+  Future<void> removeAppVectors(Set<int> ids) {
+    ids.forEach(_vectors.remove);
+    return SynchronousFuture(null);
+  }
 
   @override
   int get nextId => ++_lastId;
