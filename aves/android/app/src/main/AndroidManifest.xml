@@ -290,6 +290,11 @@
             tools:node="merge" />
 
         <service
+            android:name=".TaggingForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|mediaProcessing" />
+
+        <service
             android:name=".MediaPlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback">

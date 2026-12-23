@@ -30,6 +30,18 @@ mixin AiTaggingSettings on SettingsAccess {
   set aiTaggingConcurrency(int newValue) =>
       set(SettingKeys.aiTaggingConcurrencyKey, newValue);
 
+  /// Maximum number of character tags published for one image.
+  ///
+  /// Crowded illustrations often contain more than the former fixed limit of
+  /// three characters. Keep the value in a deliberate range so an accidental
+  /// huge value does not turn every busy illustration into a tag cloud.
+  int get aiTaggingMaxCharacters =>
+      (getInt(SettingKeys.aiTaggingMaxCharactersKey) ?? 3).clamp(1, 20);
+
+  set aiTaggingMaxCharacters(int newValue) {
+    set(SettingKeys.aiTaggingMaxCharactersKey, newValue.clamp(1, 20));
+  }
+
   /// tags scoring below this are dropped, so a wrong guess does not pollute the library
   double get aiTaggingMinScore =>
       getDouble(SettingKeys.aiTaggingMinScoreKey) ?? 0.35;

@@ -104,6 +104,30 @@ void main() {
     expect(filenameLabels.evaluate().length, lessThan(50));
   });
 
+  testWidgets('max character count can be changed by the user', (tester) async {
+    mockWd14(installed: false, onLoad: () {});
+    settings.aiTaggingUseOnDevice = false;
+
+    await tester.pumpWidget(
+      MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+    );
+    await tester.pump();
+    final dropdown = find.byKey(const ValueKey('ai-max-characters-dropdown'));
+    await tester.scrollUntilVisible(
+      dropdown,
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    expect(tester.widget<DropdownButton<int>>(dropdown).value, 3);
+
+    await tester.tap(dropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('8 个').last);
+    await tester.pumpAndSettle();
+    expect(settings.aiTaggingMaxCharacters, 8);
+  });
+
   testWidgets('editing a tag dismisses the dialog without framework errors', (
     tester,
   ) async {

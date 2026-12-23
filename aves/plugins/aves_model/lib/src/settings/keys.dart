@@ -221,6 +221,7 @@ class SettingKeys {
   static const aiTaggingTokenKey = 'ai_tagging_token';
   static const aiTaggingBatchSizeKey = 'ai_tagging_batch_size';
   static const aiTaggingConcurrencyKey = 'ai_tagging_concurrency';
+  static const aiTaggingMaxCharactersKey = 'ai_tagging_max_characters';
   static const aiTaggingMinScoreKey = 'ai_tagging_min_score';
   static const aiTaggingIncludeGeneralKey = 'ai_tagging_include_general';
   static const aiTaggingUseChineseKey = 'ai_tagging_use_chinese';

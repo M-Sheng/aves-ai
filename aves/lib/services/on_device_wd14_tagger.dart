@@ -39,7 +39,8 @@ class OnDeviceWd14Tagger {
 
   static const characterReviewThreshold = 0.5;
   static const characterPublishThreshold = 0.7;
-  static const maxCharacters = 3;
+  static const defaultMaxCharacters = 3;
+  static const maxCharactersLimit = 20;
   static const maxGeneralTags = 25;
 
   static bool _loaded = false;
@@ -345,6 +346,7 @@ class OnDeviceWd14Tagger {
     required double threshold,
     int concurrency = 8,
     int saveBatchSize = 16,
+    int maxCharacters = defaultMaxCharacters,
     AiTaggingStats? stats,
     bool Function()? isCancelled,
     void Function(int done, int total)? onProgress,
@@ -373,51 +375,81 @@ class OnDeviceWd14Tagger {
       saveInFlight = onOutcomes(batch);
     }
 
-    var cursor = 0;
-    while (cursor < images.length) {
-      if (isCancelled?.call() ?? false) break;
-      final end = math.min(cursor + inferenceBatchSize, images.length);
-      final slice = images.sublist(cursor, end);
-      final batch = await _inferEntries(
-        slice,
-        extentDip: extentDip,
-        threshold: threshold,
-        stats: stats,
-        isCancelled: isCancelled,
-      );
-      final raws = batch.results;
-      for (var index = 0; index < raws.length; index++) {
-        final entry = slice[index];
-        final raw = raws[index];
-        final AiTaggingOutcome outcome;
-        if (raw['ok'] == true) {
-          stats?.deviceMs += (raw['ms'] as num?)?.toInt() ?? 0;
-          stats?.deviceCount++;
-          outcome = outcomeFromRaw(entry.id, raw);
-        } else {
-          outcome = AiTaggingOutcome(
-            entryId: entry.id,
-            ok: false,
-            error: '${raw['error'] ?? '手机模型推理失败'}',
-          );
+    final characterLimit = maxCharacters.clamp(1, maxCharactersLimit);
+    final backgroundStarted = await _beginBackgroundTagging();
+    try {
+      var cursor = 0;
+      while (cursor < images.length) {
+        if (isCancelled?.call() ?? false) break;
+        final end = math.min(cursor + inferenceBatchSize, images.length);
+        final slice = images.sublist(cursor, end);
+        final batch = await _inferEntries(
+          slice,
+          extentDip: extentDip,
+          threshold: threshold,
+          stats: stats,
+          isCancelled: isCancelled,
+        );
+        final raws = batch.results;
+        for (var index = 0; index < raws.length; index++) {
+          final entry = slice[index];
+          final raw = raws[index];
+          final AiTaggingOutcome outcome;
+          if (raw['ok'] == true) {
+            stats?.deviceMs += (raw['ms'] as num?)?.toInt() ?? 0;
+            stats?.deviceCount++;
+            outcome = outcomeFromRaw(
+              entry.id,
+              raw,
+              maxCharacters: characterLimit,
+            );
+          } else {
+            outcome = AiTaggingOutcome(
+              entryId: entry.id,
+              ok: false,
+              error: '${raw['error'] ?? '手机模型推理失败'}',
+            );
+          }
+          outcomes.add(outcome);
+          saveBatch.add(outcome);
+          if (saveBatch.length >= saveSize) await flushSave();
         }
-        outcomes.add(outcome);
-        saveBatch.add(outcome);
-        if (saveBatch.length >= saveSize) await flushSave();
+        cursor += raws.length;
+        onProgress?.call(cursor, images.length);
+        if (batch.cancelled || (isCancelled?.call() ?? false)) break;
       }
-      cursor += raws.length;
-      onProgress?.call(cursor, images.length);
-      if (batch.cancelled || (isCancelled?.call() ?? false)) break;
+      await flushSave();
+      if (saveInFlight != null) await saveInFlight;
+      return outcomes;
+    } finally {
+      if (backgroundStarted) await _endBackgroundTagging();
     }
-    await flushSave();
-    if (saveInFlight != null) await saveInFlight;
-    return outcomes;
+  }
+
+  static Future<bool> _beginBackgroundTagging() async {
+    try {
+      final result = await channel.invokeMapMethod<String, dynamic>(
+        'beginBackground',
+      );
+      return result?['ok'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> _endBackgroundTagging() async {
+    try {
+      await channel.invokeMethod<void>('endBackground');
+    } catch (_) {
+      // Older native builds do not expose the foreground-service hooks.
+    }
   }
 
   static AiTaggingOutcome outcomeFromRaw(
     int entryId,
-    Map<String, dynamic> raw,
-  ) {
+    Map<String, dynamic> raw, {
+    int maxCharacters = defaultMaxCharacters,
+  }) {
     final characterItems = <String, Map<String, dynamic>>{};
     for (final item
         in (raw['characters'] as List? ?? const []).whereType<Map>().map(
@@ -459,7 +491,7 @@ class OnDeviceWd14Tagger {
         .where(
           (item) => ((item['score'] as num?) ?? 0) >= characterPublishThreshold,
         )
-        .take(maxCharacters)
+        .take(maxCharacters.clamp(1, maxCharactersLimit))
         .toList();
     final review = charactersRaw.any((item) {
       final score = (item['score'] as num?) ?? 0;

@@ -227,6 +227,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
           extentDip: extentDip,
           threshold: settings.aiTaggingMinScore,
           concurrency: settings.aiTaggingConcurrency,
+          maxCharacters: settings.aiTaggingMaxCharacters,
           stats: stats,
           isCancelled: () => _stopRequested,
           onProgress: (done, total) {
@@ -735,6 +736,29 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                 ? null
                 : (v) => setState(() => _skipTagged = v == true),
             title: const Text('跳过已经有标签的图片'),
+          ),
+          Row(
+            children: [
+              const Expanded(child: Text('每张图片最多识别几个角色')),
+              DropdownButton<int>(
+                key: const ValueKey('ai-max-characters-dropdown'),
+                value: settings.aiTaggingMaxCharacters,
+                onChanged: _running
+                    ? null
+                    : (v) {
+                        if (v != null) {
+                          setState(() => settings.aiTaggingMaxCharacters = v);
+                        }
+                      },
+                items: [
+                  for (var value = 1; value <= 20; value++)
+                    DropdownMenuItem<int>(
+                      value: value,
+                      child: Text('$value 个'),
+                    ),
+                ],
+              ),
+            ],
           ),
           Row(
             children: [

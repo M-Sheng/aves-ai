@@ -70,6 +70,8 @@ void main() {
     var batchCalls = 0;
     var singleEntryCalls = 0;
     var inferBytesCalls = 0;
+    var backgroundStarts = 0;
+    var backgroundStops = 0;
     final batchSizes = <int>[];
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -77,6 +79,12 @@ void main() {
       call,
     ) async {
       switch (call.method) {
+        case 'beginBackground':
+          backgroundStarts++;
+          return {'ok': true};
+        case 'endBackground':
+          backgroundStops++;
+          return {'ok': true};
         case 'unload':
           return {'ok': true};
         case 'load':
@@ -142,6 +150,8 @@ void main() {
     expect(stats.deviceMs, 34 * 20);
     expect(stats.thumbMs, 12 * 20);
     expect(stats.thumbMethods['native'], 20);
+    expect(backgroundStarts, 1);
+    expect(backgroundStops, 1);
   });
 
   test('filters Alice dolls and merges tanned Cirno before ranking', () {
@@ -181,9 +191,32 @@ void main() {
     );
   });
 
+  test('allows more than three characters when configured', () {
+    final raw = {
+      'characters': [
+        {'key': 'hatsune_miku_(vocaloid)', 'score': 0.95},
+        {'key': 'kagamine_rin_(vocaloid)', 'score': 0.94},
+        {'key': 'kagamine_len_(vocaloid)', 'score': 0.93},
+        {'key': 'megurine_luka_(vocaloid)', 'score': 0.92},
+        {'key': 'meiko_(vocaloid)', 'score': 0.91},
+        {'key': 'kaito_(vocaloid)', 'score': 0.90},
+      ],
+      'tags': const [],
+      'ratings': const {},
+    };
+
+    expect(OnDeviceWd14Tagger.outcomeFromRaw(8, raw).characters, hasLength(3));
+    expect(
+      OnDeviceWd14Tagger.outcomeFromRaw(8, raw, maxCharacters: 6).characters,
+      hasLength(6),
+    );
+  });
+
   test('native cancellation stops a batch after the current image', () async {
     var batchCalls = 0;
     var cancelCalls = 0;
+    var backgroundStarts = 0;
+    var backgroundStops = 0;
     final progress = <int>[];
     final saved = <AiTaggingOutcome>[];
     final messenger =
@@ -192,6 +225,12 @@ void main() {
       call,
     ) async {
       switch (call.method) {
+        case 'beginBackground':
+          backgroundStarts++;
+          return {'ok': true};
+        case 'endBackground':
+          backgroundStops++;
+          return {'ok': true};
         case 'unload':
           return {'ok': true};
         case 'load':
@@ -244,5 +283,7 @@ void main() {
     expect(outcomes, hasLength(1));
     expect(saved, hasLength(1));
     expect(progress, [1]);
+    expect(backgroundStarts, 1);
+    expect(backgroundStops, 1);
   });
 }

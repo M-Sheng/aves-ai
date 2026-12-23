@@ -17,6 +17,7 @@ import android.util.Log
 import androidx.core.net.toUri
 import deckers.thibault.aves.channel.streams.darttoplatform.ByteSink
 import deckers.thibault.aves.decoding.ThumbnailFetcher
+import deckers.thibault.aves.TaggingForegroundService
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -135,6 +136,14 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             "unload" -> run(result) {
                 unload()
                 mapOf<String, Any>("ok" to true)
+            }
+            "beginBackground" -> {
+                TaggingForegroundService.start(context)
+                result.success(mapOf("ok" to true))
+            }
+            "endBackground" -> {
+                TaggingForegroundService.stop(context)
+                result.success(mapOf("ok" to true))
             }
             "infer" -> {
                 val image = call.argument<ByteArray>("image")
