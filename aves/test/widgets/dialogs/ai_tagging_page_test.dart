@@ -3,8 +3,10 @@ import 'package:aves/model/entry/entry.dart';
 import 'package:aves/model/settings/settings.dart';
 import 'package:aves/services/on_device_wd14_tagger.dart';
 import 'package:aves/widgets/dialogs/ai_tagging_page.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sqflite/sqflite.dart' as sql;
 
 import '../../common.dart';
 
@@ -65,6 +67,50 @@ void main() {
     );
   }
 
+  testWidgets('restores empty results after reopening and retries modified images', (tester) async {
+    mockWd14(installed: true, onLoad: () {});
+    settings.aiTaggingUseOnDevice = true;
+    final profile = 'wd14:${settings.aiTaggingMinScore}:${settings.aiTaggingIncludeGeneral}:${settings.aiTaggingMaxCharacters}';
+    sql.databaseFactory = sql.databaseFactorySqflitePlugin;
+    addTearDown(() => sql.databaseFactory = null);
+    const channel = MethodChannel('com.tekartik.sqflite');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'getDatabasesPath':
+          return '/tmp';
+        case 'openDatabase':
+          return {'id': 1};
+        case 'query':
+          if (call.arguments['sql'].toString().contains('user_version')) {
+            return {
+              'columns': ['user_version'],
+              'rows': [
+                [1],
+              ],
+            };
+          }
+          return {
+            'columns': ['id', 'modified', 'profile'],
+            'rows': [
+              [71, 71, profile],
+              [72, 1, profile],
+              [73, 73, 'other'],
+            ],
+          };
+        default:
+          return null;
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    for (var i = 0; i < 2; i++) {
+      await tester.pumpWidget(MaterialApp(home: AiTaggingPage(entries: [entry(71), entry(72), entry(73)])));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('1 / 3'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
   testWidgets('opening AI tagging does not load the installed model', (
     tester,
   ) async {
