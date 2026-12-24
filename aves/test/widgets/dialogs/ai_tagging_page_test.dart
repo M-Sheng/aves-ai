@@ -85,7 +85,7 @@ void main() {
             'tags': OnDeviceWd14Tagger.tagsFile,
           };
         case 'load':
-          return {'ok': true, 'tags': 10861, 'backend': 'CPU'};
+          return {'ok': true, 'tags': 10870, 'backend': 'CPU'};
         case 'unload':
         case 'beginBackground':
         case 'endBackground':
@@ -474,7 +474,7 @@ void main() {
           case 'unload':
             return {'ok': true};
           case 'load':
-            return {'ok': true, 'tags': 10861, 'backend': 'CPU'};
+            return {'ok': true, 'tags': 10870, 'backend': 'CPU'};
           case 'inferBatch':
             return {
               'ok': true,

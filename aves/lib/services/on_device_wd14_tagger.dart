@@ -10,31 +10,24 @@ import 'package:flutter/services.dart';
 
 /// WD14 inference on the phone.
 ///
-/// The 106 MB ConvNeXt v3 QUInt8 model is downloaded once directly from a
-/// pinned public revision and kept in app-private storage. It runs at 256x256
-/// instead of the old ViT's 448x448, which cuts CPU work by roughly 9x. A
-/// computer is not involved; no photo bytes leave the phone.
+/// The 111 MB ConvNeXt v3 QUInt8 model is downloaded once from a pinned public
+/// release and kept in app-private storage. It is the same 256x256 model plus
+/// a built-in classification head for nine Touhou 18/20 characters (10870
+/// outputs total). A computer is not involved; no photo bytes leave the phone.
 class OnDeviceWd14Tagger {
   static const channel = MethodChannel('deckers.thibault/aves/wd14');
 
-  static const modelFile = 'wd_convnext_v3_q8_256.onnx';
-  static const tagsFile = 'wd_convnext_v3_tags.csv';
+  static const modelFile = 'wd_convnext_v3_q8_256_th18_20.onnx';
+  static const tagsFile = 'wd_convnext_v3_tags_th18_20.csv';
   static const inputPixels = 256;
-  static const _modelRepo = 'Smashinfries/wd-convnext-tagger-v3-onnx-mobile';
-  static const _modelCommit = 'f574b1b7c24a41b275fa0169f5a6905402f58870';
-  static const _modelRemoteFile = 'wd-convnext-tagger-v3-quint8.onnx';
-  static const _modelBytes = 111103266;
-  static const _tagsRepo = 'SmilingWolf/wd-convnext-tagger-v3';
-  static const _tagsCommit = 'd39e46de298d27340111b64965e20b8185c407e6';
-  static const _tagsBytes = 308468;
+  static const _modelBytes = 111140554;
+  static const _tagsBytes = 319586;
 
   static const _modelSources = [
-    'https://hf-mirror.com/$_modelRepo/resolve/$_modelCommit/$_modelRemoteFile?download=true',
-    'https://huggingface.co/$_modelRepo/resolve/$_modelCommit/$_modelRemoteFile?download=true',
+    'https://github.com/M-Sheng/aves-ai/releases/download/lab-model-v1.0.0/wd_convnext_v3_q8_256_th18_20.onnx',
   ];
   static const _tagsSources = [
-    'https://hf-mirror.com/$_tagsRepo/resolve/$_tagsCommit/selected_tags.csv?download=true',
-    'https://huggingface.co/$_tagsRepo/resolve/$_tagsCommit/selected_tags.csv?download=true',
+    'https://github.com/M-Sheng/aves-ai/releases/download/lab-model-v1.0.0/wd_convnext_v3_tags_th18_20.csv',
   ];
 
   static const characterReviewThreshold = 0.5;
@@ -119,13 +112,22 @@ class OnDeviceWd14Tagger {
       throw const AiTaggingException('模型下载完成但加载失败，可能是内存不足或模型格式不兼容。');
     }
     await _removeLegacyModels();
+    // The extended model has 10870 outputs instead of 10861, so vectors from
+    // the previous model cannot be compared. Drop those stale prototypes once
+    // the new model is safely installed.
+    await clearLearning();
     onProgress?.call(1);
   }
 
   static Future<void> _removeLegacyModels() async {
     final dir = await modelDir();
     if (dir == null) return;
-    for (final name in const ['model.onnx', 'selected_tags.csv']) {
+    for (final name in const [
+      'model.onnx',
+      'selected_tags.csv',
+      'wd_convnext_v3_q8_256.onnx',
+      'wd_convnext_v3_tags.csv',
+    ]) {
       try {
         final file = File('$dir/$name');
         if (await file.exists()) await file.delete();

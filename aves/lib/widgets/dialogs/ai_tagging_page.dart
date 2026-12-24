@@ -389,8 +389,8 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       context: context,
       message:
           '从互联网下载 WD14 模型？\n\n'
-          '约 106 MB，建议连接 Wi-Fi。只需下载一次；中断后重试会继续下载，'
-          '完成后断网也能在手机本地打标签。',
+          '约 106 MB，已内置虹龙洞 / 锦上京 9 个新角色，建议连接 Wi-Fi。'
+          '只需下载一次；中断后重试会继续下载，完成后断网也能在手机本地打标签。',
       ok: '下载',
       cancel: '取消',
     );
@@ -412,7 +412,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
           _installProgress = 1;
         });
       }
-      _say('WD14 模型已安装到手机，现在可以完全离线打标签。');
+      _say('扩展版 WD14 模型已安装到手机，现在可以离线识别虹龙洞 / 锦上京角色。');
     } catch (error) {
       if (mounted) {
         setState(
@@ -1049,7 +1049,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                     unawaited(_refreshDeviceModel());
                   },
             title: const Text('手机本机识别（无需电脑）'),
-            subtitle: const Text('首次直接联网下载模型；之后断网也能使用，图片不会上传'),
+            subtitle: const Text('内置虹龙洞 / 锦上京新角色；下载后断网也能使用，图片不会上传'),
           ),
           if (settings.aiTaggingUseOnDevice) ...[
             Container(
@@ -1065,7 +1065,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                   Text(
                     _deviceInstalled
                         ? '手机模型已安装${OnDeviceWd14Tagger.tagCount > 0 ? '（${OnDeviceWd14Tagger.tagCount} 个标签，${OnDeviceWd14Tagger.backend}）' : ''}'
-                        : '模型尚未安装，需要联网下载一次',
+                        : '模型尚未安装（本版内置新角色，升级后需重新下载一次）',
                     style: theme.textTheme.bodyMedium,
                   ),
                   if (_deviceModelError != null) ...[
@@ -1091,7 +1091,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                     FilledButton.icon(
                       onPressed: _running ? null : _installDeviceModel,
                       icon: const Icon(Icons.download),
-                      label: const Text('联网下载 WD14（约 106 MB）'),
+                      label: const Text('联网下载扩展模型（约 106 MB）'),
                     ),
                   ],
                 ],

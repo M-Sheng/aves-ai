@@ -42,7 +42,7 @@ import org.json.JSONObject
 /**
  * WD14 image tagger running on the phone.
  *
- * The 106 MB model and its 308 KB label table are downloaded once from a pinned
+ * The 111 MB model and its 320 KB label table are downloaded once from a pinned
  * public model revision into app-private storage. After that, thumbnails are
  * decoded and scored locally; no image bytes are uploaded.
  *
@@ -68,26 +68,15 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
 
         private const val TAG = "Wd14TaggerHandler"
         private const val INPUT_SIZE = 256
-        private const val MODEL_FILE = "wd_convnext_v3_q8_256.onnx"
-        private const val TAGS_FILE = "wd_convnext_v3_tags.csv"
+        private const val MODEL_FILE = "wd_convnext_v3_q8_256_th18_20.onnx"
+        private const val TAGS_FILE = "wd_convnext_v3_tags_th18_20.csv"
         private const val CATEGORY_CHARACTER = 4
         private const val CATEGORY_RATING = 9
-        private const val ORIGINAL_MODEL_BYTES = 111103266L
-        private const val INPUT_SHAPE_OFFSET = 111030031L
+        private const val MODEL_BYTES = 111140554L
         private const val MATCH_THRESHOLD = 0.50
         private const val DECISION_MARGIN = 0.03
         private const val CHAR_SIMILARITY_WEIGHT = 0.45
         private const val CHAR_CONFIDENCE_SCALE = 127.5
-        private val ORIGINAL_INPUT_SHAPE = byteArrayOf(
-            0x0a, 0x0c, 0x12, 0x0a, 0x62, 0x61, 0x74, 0x63, 0x68, 0x5f, 0x73, 0x69, 0x7a, 0x65,
-            0x0a, 0x03, 0x08, 0xc0.toByte(), 0x03, 0x0a, 0x03, 0x08, 0xc0.toByte(), 0x03,
-            0x0a, 0x02, 0x08, 0x03,
-        )
-        private val TARGET_INPUT_SHAPE = byteArrayOf(
-            0x0a, 0x0c, 0x12, 0x0a, 0x62, 0x61, 0x74, 0x63, 0x68, 0x5f, 0x73, 0x69, 0x7a, 0x65,
-            0x0a, 0x03, 0x08, 0x80.toByte(), 0x02, 0x0a, 0x03, 0x08, 0x80.toByte(), 0x02,
-            0x0a, 0x02, 0x08, 0x03,
-        )
     }
 
     private data class EntryRequest(
@@ -270,8 +259,14 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         }
 
         val ortEnvironment = OrtEnvironment.getEnvironment()
-        val threads = max(1, min(8, Runtime.getRuntime().availableProcessors()))
+        // Four workers keep nearly the same throughput as eight on big.LITTLE
+        // phones while avoiding all-core saturation and sustained heat. Turning
+        // off ORT spinning also stops idle worker threads from busy-waiting
+        // between images and while thumbnails are being decoded.
+        val threads = max(1, min(4, Runtime.getRuntime().availableProcessors()))
         val options = OrtSession.SessionOptions().apply {
+            addConfigEntry("session.intra_op.allow_spinning", "0")
+            addConfigEntry("session.inter_op.allow_spinning", "0")
             setIntraOpNumThreads(threads)
             setInterOpNumThreads(1)
             setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
@@ -284,7 +279,7 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         } finally {
             options.close()
         }
-        val backend = "CPU×${threads}线程"
+        val backend = "CPU×${threads}线程（节能）"
         val loadedInput = loadedSession.inputNames.firstOrNull()
             ?: throw IllegalArgumentException("模型没有输入。")
         val loadedOutput = loadedSession.outputNames.firstOrNull()
@@ -316,23 +311,10 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         )
     }
 
-    private fun prepareModelFile(file: File): Boolean {
-        if (file.length() != ORIGINAL_MODEL_BYTES) return false
-        RandomAccessFile(file, "rw").use { raf ->
-            raf.seek(INPUT_SHAPE_OFFSET)
-            val shape = ByteArray(ORIGINAL_INPUT_SHAPE.size)
-            raf.readFully(shape)
-            if (shape.contentEquals(TARGET_INPUT_SHAPE)) return true
-            if (!shape.contentEquals(ORIGINAL_INPUT_SHAPE)) return false
-            // The pinned model stores 448 as a two-byte varint in both spatial
-            // dimensions. 256 is also a two-byte varint, so the protobuf stays
-            // byte-for-byte valid without adding a protobuf dependency.
-            raf.seek(INPUT_SHAPE_OFFSET)
-            raf.write(TARGET_INPUT_SHAPE)
-        }
-        Log.i(TAG, "Patched WD14 model input shape to ${INPUT_SIZE}x${INPUT_SIZE}")
-        return true
-    }
+    // The bundled 10870-class model is already exported at 256x256, so no
+    // runtime protobuf patching is needed. A size check rejects partial or
+    // stale downloads before ONNX Runtime tries to load them.
+    private fun prepareModelFile(file: File): Boolean = file.length() == MODEL_BYTES
 
     private fun unload() {
         try {
@@ -346,6 +328,7 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         characterIndices = IntArray(0)
         ratingIndices = IntArray(0)
         generalIndices = IntArray(0)
+        learnedPrototypes = null
     }
 
     private fun parseEntryRequest(

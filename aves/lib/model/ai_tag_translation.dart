@@ -110,14 +110,17 @@ class AiTagTranslation {
     return parts != null && parts.root == characterRoot;
   }
 
-  /// Whether the shipped WD14 tables know this character. Experimental
-  /// catalogue additions are deliberately excluded: WD14 cannot infer them
-  /// until the local prototype learner has seen an example.
+  /// Whether the shipped WD14 tables or the test build's bundled catalogue
+  /// know this character. The extended test model now contains nine of the
+  /// recent Touhou characters directly, so they no longer need a learned
+  /// prototype before being treated as known.
   static bool isKnownCharacter(String tag) {
     final label = characterLabelOf(tag);
     if (label == null) return false;
     return aiCharacterTagZh.containsKey(label) ||
-        aiCharacterSeries.containsKey(label);
+        aiCharacterSeries.containsKey(label) ||
+        aiExperimentalCharacterTagZh.containsKey(label) ||
+        aiExperimentalCharacterSeries.containsKey(label);
   }
 
   /// Broad source groups of a character tag. Non-character tags return an

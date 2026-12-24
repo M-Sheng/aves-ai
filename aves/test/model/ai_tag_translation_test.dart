@@ -102,6 +102,22 @@ void main() {
       });
     });
 
+    test('treats bundled Touhou 18 and 20 catalogue as known characters', () {
+      for (final english in const [
+        'Yamashiro Takane',
+        'Komakusa Sannyo',
+        'Tamatsukuri Misumaru',
+        'Chirizuka Ubame',
+        'Houjuu Chimi',
+        'Michigami Nareko',
+        'Asama Yuiman',
+        'Iwanaga Ariya',
+        'Watari Nina',
+      ]) {
+        expect(AiTagTranslation.isKnownCharacter('角色|$english'), isTrue);
+      }
+    });
+
     test('groups characters into broad source categories', () {
       expect(
         AiTagTranslation.seriesOf('角色|Hakurei Reimu'),

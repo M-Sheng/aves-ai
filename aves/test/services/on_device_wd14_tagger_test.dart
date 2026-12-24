@@ -1,3 +1,4 @@
+import 'package:aves/model/ai_tag_translation.dart';
 import 'package:aves/model/entry/entry.dart';
 import 'package:aves/services/ai_tagging_service.dart';
 import 'package:aves/services/on_device_wd14_tagger.dart';
@@ -88,7 +89,7 @@ void main() {
         case 'unload':
           return {'ok': true};
         case 'load':
-          return {'ok': true, 'tags': 10861, 'backend': 'CPU×8线程'};
+          return {'ok': true, 'tags': 10870, 'backend': 'CPU×4线程（节能）'};
         case 'inferBatch':
           batchCalls++;
           final entries = call.arguments['entries'] as List;
@@ -191,6 +192,38 @@ void main() {
     );
   });
 
+  test('recognises bundled Touhou 18 and 20 characters directly', () {
+    final outcome = OnDeviceWd14Tagger.outcomeFromRaw(9, {
+      'characters': [
+        {'key': 'yamashiro_takane', 'score': 0.93},
+        {'key': 'komakusa_sannyo', 'score': 0.91},
+        {'key': 'tamatsukuri_misumaru', 'score': 0.89},
+        {'key': 'chirizuka_ubame', 'score': 0.88},
+        {'key': 'houjuu_chimi', 'score': 0.86},
+        {'key': 'michigami_nareko', 'score': 0.85},
+        {'key': 'asama_yuiman', 'score': 0.84},
+        {'key': 'iwanaga_ariya', 'score': 0.83},
+        {'key': 'watari_nina', 'score': 0.82},
+      ],
+      'tags': const [],
+      'ratings': const {},
+    }, maxCharacters: 9);
+
+    expect(outcome.characters, {
+      'Yamashiro Takane',
+      'Komakusa Sannyo',
+      'Tamatsukuri Misumaru',
+      'Chirizuka Ubame',
+      'Houjuu Chimi',
+      'Michigami Nareko',
+      'Asama Yuiman',
+      'Iwanaga Ariya',
+      'Watari Nina',
+    });
+    expect(outcome.hierarchical, contains('角色|Chirizuka Ubame'));
+    expect(AiTagTranslation.isKnownCharacter('角色|Chirizuka Ubame'), isTrue);
+  });
+
   test('allows more than three characters when configured', () {
     final raw = {
       'characters': [
@@ -234,7 +267,7 @@ void main() {
         case 'unload':
           return {'ok': true};
         case 'load':
-          return {'ok': true, 'tags': 10861, 'backend': 'CPU×8线程'};
+          return {'ok': true, 'tags': 10870, 'backend': 'CPU×4线程（节能）'};
         case 'cancel':
           cancelCalls++;
           return {'ok': true};
@@ -338,7 +371,7 @@ void main() {
           case 'endBackground':
             return {'ok': true};
           case 'load':
-            return {'ok': true, 'tags': 10861, 'backend': 'CPU'};
+            return {'ok': true, 'tags': 10870, 'backend': 'CPU'};
           case 'inferBatch':
             batchArgs = Map<String, dynamic>.from(call.arguments as Map);
             return {
@@ -391,7 +424,7 @@ void main() {
         case 'unload':
           return {'ok': true};
         case 'load':
-          return {'ok': true, 'tags': 10861, 'backend': 'CPU'};
+          return {'ok': true, 'tags': 10870, 'backend': 'CPU'};
         case 'learnExample':
           learnArgs = Map<dynamic, dynamic>.from(call.arguments as Map);
           return {'ok': true, 'positive': 1, 'negative': 0};
