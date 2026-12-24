@@ -409,6 +409,7 @@ class OnDeviceWd14Tagger {
     int saveBatchSize = 16,
     int maxCharacters = defaultMaxCharacters,
     bool learning = false,
+    bool manageBackground = true,
     Set<String> seriesFilter = const {},
     AiTaggingStats? stats,
     bool Function()? isCancelled,
@@ -439,7 +440,7 @@ class OnDeviceWd14Tagger {
     }
 
     final characterLimit = maxCharacters.clamp(1, maxCharactersLimit);
-    final backgroundStarted = await beginBackground();
+    final backgroundStarted = manageBackground ? await beginBackground() : false;
     try {
       var cursor = 0;
       while (cursor < images.length) {

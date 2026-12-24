@@ -26,6 +26,15 @@ class TaggingForegroundService : Service() {
         private const val TAG = "TaggingForegroundService"
         private const val CHANNEL_ID = "aves_ai_tagging_background"
         private const val NOTIFICATION_ID = 0x4149
+        private const val WAKE_LOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var lastError: String? = null
+            private set
 
         fun start(context: Context) {
             val intent = Intent(context, TaggingForegroundService::class.java)
@@ -48,9 +57,13 @@ class TaggingForegroundService : Service() {
         return try {
             startAsForeground()
             acquireWakeLock()
+            lastError = null
+            isRunning = true
             START_NOT_STICKY
         } catch (t: Throwable) {
             Log.e(TAG, "failed to enter foreground", t)
+            lastError = t.message ?: t.javaClass.simpleName
+            isRunning = false
             stopSelf()
             START_NOT_STICKY
         }
@@ -66,6 +79,7 @@ class TaggingForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         if (wakeLock?.isHeld == true) wakeLock?.release()
         wakeLock = null
         try {
@@ -137,7 +151,7 @@ class TaggingForegroundService : Service() {
             "$packageName:ai-tagging",
         ).apply {
             setReferenceCounted(false)
-            acquire()
+            acquire(WAKE_LOCK_TIMEOUT_MS)
         }
     }
 }

@@ -16,6 +16,7 @@ import android.os.Looper
 import android.util.Log
 import android.util.Base64
 import androidx.core.net.toUri
+import deckers.thibault.aves.AiTaggingWorker
 import deckers.thibault.aves.channel.streams.darttoplatform.ByteSink
 import deckers.thibault.aves.decoding.ThumbnailFetcher
 import deckers.thibault.aves.TaggingForegroundService
@@ -146,7 +147,7 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             "cancel" -> {
                 // Handled on the main thread so it takes effect even while the
                 // inference executor is busy with the current image.
-                generation.incrementAndGet()
+                cancelCurrentBatch()
                 result.success(mapOf("ok" to true))
             }
             "load" -> run(result) { load() }
@@ -157,7 +158,21 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             "beginBackground" -> {
                 try {
                     TaggingForegroundService.start(context)
-                    result.success(mapOf("ok" to true))
+                    // Do not claim the service is running until its
+                    // onStartCommand has actually called startForeground.
+                    mainHandler.postDelayed({
+                        val error = TaggingForegroundService.lastError
+                        if (TaggingForegroundService.isRunning && error == null) {
+                            result.success(mapOf("ok" to true))
+                        } else {
+                            result.success(
+                                mapOf(
+                                    "ok" to false,
+                                    "error" to (error ?: "后台服务未在限定时间内启动"),
+                                ),
+                            )
+                        }
+                    }, 350L)
                 } catch (t: Throwable) {
                     Log.w(TAG, "failed to start tagging foreground service", t)
                     result.success(
@@ -171,6 +186,56 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             "endBackground" -> {
                 TaggingForegroundService.stop(context)
                 result.success(mapOf("ok" to true))
+            }
+            "registerBackgroundCallback" -> {
+                val callbackHandle = call.argument<Number>("callbackHandle")?.toLong()
+                if (callbackHandle == null || callbackHandle == 0L) {
+                    result.success(mapOf("ok" to false, "error" to "缺少后台回调入口"))
+                } else {
+                    context
+                        .getSharedPreferences(AiTaggingWorker.SHARED_PREFERENCES_KEY, Context.MODE_PRIVATE)
+                        .edit()
+                        .putLong(AiTaggingWorker.PREF_CALLBACK_HANDLE_KEY, callbackHandle)
+                        .apply()
+                    result.success(mapOf("ok" to true))
+                }
+            }
+            "startBackgroundTagging" -> {
+                val jobPath = call.argument<String>("jobPath")
+                val statusPath = call.argument<String>("statusPath")
+                val jobId = call.argument<String>("jobId")
+                if (jobPath.isNullOrBlank() || statusPath.isNullOrBlank() || jobId.isNullOrBlank()) {
+                    result.success(mapOf("ok" to false, "error" to "缺少后台任务参数"))
+                } else if (AiTaggingWorker.callbackHandle(context) == 0L) {
+                    result.success(mapOf("ok" to false, "error" to "后台任务入口尚未注册"))
+                } else {
+                    try {
+                        AiTaggingWorker.start(context, jobPath, statusPath, jobId)
+                        result.success(mapOf("ok" to true))
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "failed to enqueue AI tagging worker", t)
+                        result.success(
+                            mapOf(
+                                "ok" to false,
+                                "error" to (t.message ?: t.javaClass.simpleName),
+                            ),
+                        )
+                    }
+                }
+            }
+            "cancelBackgroundTagging" -> {
+                try {
+                    AiTaggingWorker.cancel(context)
+                    result.success(mapOf("ok" to true))
+                } catch (t: Throwable) {
+                    Log.w(TAG, "failed to cancel AI tagging worker", t)
+                    result.success(
+                        mapOf(
+                            "ok" to false,
+                            "error" to (t.message ?: t.javaClass.simpleName),
+                        ),
+                    )
+                }
             }
             "learnExample" -> run(result) { learnExample(call) }
             "learningStatus" -> run(result) { learningStatus() }
@@ -315,6 +380,18 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
     // runtime protobuf patching is needed. A size check rejects partial or
     // stale downloads before ONNX Runtime tries to load them.
     private fun prepareModelFile(file: File): Boolean = file.length() == MODEL_BYTES
+
+    fun cancelCurrentBatch() {
+        generation.incrementAndGet()
+    }
+
+    /** Releases native resources held by a headless background worker. */
+    fun dispose() {
+        cancelCurrentBatch()
+        unload()
+        executor.shutdownNow()
+        decodeExecutor.shutdownNow()
+    }
 
     private fun unload() {
         try {

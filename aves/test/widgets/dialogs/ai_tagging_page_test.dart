@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:aves/model/app_tags.dart';
 import 'package:aves/model/ai_tag_translation.dart';
 import 'package:aves/model/entry/entry.dart';
@@ -447,95 +450,110 @@ void main() {
     expect(settings.aiTaggingSeriesFilter, isEmpty);
   });
 
-  testWidgets(
-    'starts background service before loading and unloads after run',
-    (tester) async {
-      final events = <String>[];
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
-        call,
-      ) async {
-        final method = call.method;
-        if (method != 'learningStatus') events.add(method);
-        switch (method) {
-          case 'status':
-            return {
-              'installed': true,
-              'loaded': false,
-              'dir': '/tmp/wd14',
-              'model': OnDeviceWd14Tagger.modelFile,
-              'tags': OnDeviceWd14Tagger.tagsFile,
-            };
-          case 'learningStatus':
-            return {'ok': true, 'labels': []};
-          case 'beginBackground':
-          case 'endBackground':
-          case 'unload':
-            return {'ok': true};
-          case 'load':
-            return {'ok': true, 'tags': 10870, 'backend': 'CPU'};
-          case 'inferBatch':
-            return {
-              'ok': true,
-              'results': [
-                {
-                  'ok': true,
-                  'fetchMs': 1,
-                  'ms': 2,
-                  'characters': [],
-                  'tags': [],
-                  'ratings': {},
-                },
-              ],
-            };
-          default:
-            return null;
-        }
-      });
-      addTearDown(() async {
-        await OnDeviceWd14Tagger.endBackground();
-        await OnDeviceWd14Tagger.unload();
-        messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, null);
-      });
-      settings.aiTaggingUseOnDevice = true;
-      settings.aiTaggingLearningEnabled = false;
-      settings.aiTaggingSeriesFilter = const [];
-      await appTags.clear();
+  testWidgets('delegates local tagging to a system foreground worker', (
+    tester,
+  ) async {
+    final events = <String>[];
+    final tempDir = Directory.systemTemp.createTempSync('aves-ai-worker-test-');
+    Map<String, dynamic>? jobArgs;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
+      call,
+    ) async {
+      final method = call.method;
+      if (method != 'learningStatus') events.add(method);
+      switch (method) {
+        case 'dir':
+          return tempDir.path;
+        case 'status':
+          return {
+            'installed': true,
+            'loaded': false,
+            'dir': tempDir.path,
+            'model': OnDeviceWd14Tagger.modelFile,
+            'tags': OnDeviceWd14Tagger.tagsFile,
+          };
+        case 'learningStatus':
+          return {'ok': true, 'labels': []};
+        case 'registerBackgroundCallback':
+          return {'ok': true};
+        case 'startBackgroundTagging':
+          jobArgs = Map<String, dynamic>.from(call.arguments as Map);
+          final statusFile = File(jobArgs!['statusPath'] as String);
+          statusFile.writeAsStringSync(
+            jsonEncode({
+              'jobId': jobArgs!['jobId'],
+              'state': 'completed',
+              'done': 1,
+              'total': 1,
+              'tagged': 1,
+              'empty': 0,
+              'failed': 0,
+              'message': '完成：1 张写了标签，0 张没认出来，0 张失败。',
+              'stats': '耗时：手机本地模型 12ms',
+              'updatedAt': DateTime.now().millisecondsSinceEpoch,
+            }),
+          );
+          return {'ok': true};
+        case 'cancelBackgroundTagging':
+          return {'ok': true};
+        case 'unload':
+          return {'ok': true};
+        default:
+          return null;
+      }
+    });
+    addTearDown(() async {
       await OnDeviceWd14Tagger.unload();
-      await tester.pumpWidget(
-        ChangeNotifierProvider<Settings>.value(
-          value: settings,
-          child: MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
-        ),
-      );
-      await tester.pumpAndSettle();
-      final start = find.text('开始本地打标签');
-      await tester.scrollUntilVisible(
-        start,
-        500,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pump();
-      events.clear();
-      await tester.tap(start);
-      await tester.pumpAndSettle();
+      messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, null);
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+    settings.aiTaggingUseOnDevice = true;
+    settings.aiTaggingLearningEnabled = false;
+    settings.aiTaggingSeriesFilter = const [];
+    await appTags.clear();
+    await OnDeviceWd14Tagger.unload();
+    await tester.pumpWidget(
+      ChangeNotifierProvider<Settings>.value(
+        value: settings,
+        child: MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final start = find.text('开始本地打标签');
+    await tester.scrollUntilVisible(
+      start,
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    events.clear();
+    await tester.tap(start);
+    await tester.pumpAndSettle();
 
-      final begin = events.indexOf('beginBackground');
-      final load = events.indexOf('load');
-      final infer = events.indexOf('inferBatch');
-      final unload = events.lastIndexOf('unload');
-      final end = events.indexOf('endBackground');
-      expect(begin, greaterThanOrEqualTo(0));
-      expect(load, greaterThan(begin));
-      expect(infer, greaterThan(load));
-      expect(unload, greaterThan(infer));
-      expect(end, greaterThan(unload));
-      expect(events.where((event) => event == 'beginBackground'), hasLength(1));
-      expect(events.where((event) => event == 'endBackground'), hasLength(1));
-      expect(OnDeviceWd14Tagger.isLoaded, isFalse);
-    },
-  );
+    final register = events.indexOf('registerBackgroundCallback');
+    final enqueue = events.indexOf('startBackgroundTagging');
+    expect(register, greaterThanOrEqualTo(0));
+    expect(enqueue, greaterThan(register));
+    expect(
+      events.where((event) => event == 'startBackgroundTagging'),
+      hasLength(1),
+    );
+    expect(jobArgs, isNotNull);
+    final jobFile = File(jobArgs!['jobPath'] as String);
+    final job = jsonDecode(jobFile.readAsStringSync()) as Map<String, dynamic>;
+    expect(job['entries'], hasLength(1));
+    expect((job['entries'] as List).single['id'], 1);
+    final jobSettings = job['settings'] as Map<String, dynamic>;
+    expect(jobSettings['concurrency'], settings.aiTaggingConcurrency);
+    expect(jobSettings['maxCharacters'], settings.aiTaggingMaxCharacters);
+    final startButton = tester.widget<OutlinedButton>(
+      find.widgetWithText(OutlinedButton, '开始本地打标签'),
+    );
+    expect(startButton.onPressed, isNotNull);
+    expect(OnDeviceWd14Tagger.isLoaded, isFalse);
+  });
 
   testWidgets('learns prototypes from already tagged library images', (
     tester,

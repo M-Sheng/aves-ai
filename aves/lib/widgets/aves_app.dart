@@ -20,6 +20,7 @@ import 'package:aves/model/source/media_store_source.dart';
 import 'package:aves/ref/locale/usage.dart';
 import 'package:aves/ref/mime_types.dart';
 import 'package:aves/services/accessibility_service.dart';
+import 'package:aves/services/ai_tagging_background_service.dart';
 import 'package:aves/services/common/services.dart';
 import 'package:aves/theme/colors.dart';
 import 'package:aves/theme/icons.dart';
@@ -378,6 +379,7 @@ class _AvesAppState extends State<AvesApp> with WidgetsBindingObserver {
         }
       case .resumed:
         availability.onResume();
+        unawaited(AiTaggingBackground.refreshLibraryIfFinished());
         RecentlyAddedFilter.updateNow();
         _mediaStoreSource.checkForChanges();
       default:

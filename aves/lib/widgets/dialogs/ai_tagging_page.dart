@@ -9,6 +9,7 @@ import 'package:aves/model/app_vectors.dart';
 import 'package:aves/model/entry/entry.dart';
 import 'package:aves/model/entry/extensions/props.dart';
 import 'package:aves/model/settings/settings.dart';
+import 'package:aves/services/ai_tagging_background_service.dart';
 import 'package:aves/services/ai_tagging_service.dart';
 import 'package:aves/services/character_lookup_service.dart';
 import 'package:aves/services/on_device_wd14_tagger.dart';
@@ -48,6 +49,8 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   bool _installingDeviceModel = false;
   double _installProgress = 0;
   String? _deviceModelError;
+  String? _backgroundJobId;
+  String _jobMessage = '';
   List<Map<String, dynamic>> _learningLabels = const [];
   int _done = 0;
   int _total = 0;
@@ -63,6 +66,8 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     _tokenController = TextEditingController(text: settings.aiTaggingToken);
     _manualTagsController = TextEditingController();
     _images = widget.entries.where((e) => e.isImage).toList(growable: false);
+    unawaited(_registerBackgroundEntry());
+    unawaited(_restoreBackgroundJob());
     unawaited(_refreshDeviceModel());
     unawaited(_refreshLearningStatus());
   }
@@ -72,10 +77,50 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     _serverController.dispose();
     _tokenController.dispose();
     _manualTagsController.dispose();
-    if (!_running && settings.aiTaggingUseOnDevice) {
+    if (!_running && settings.aiTaggingUseOnDevice && !_isBackgroundJobActive) {
       unawaited(OnDeviceWd14Tagger.unload());
     }
     super.dispose();
+  }
+
+  bool get _isBackgroundJobActive => _backgroundJobId != null;
+
+  Future<void> _registerBackgroundEntry() async {
+    try {
+      await AiTaggingBackground.ensureRegistered();
+    } catch (_) {
+      // Older native layers do not expose the worker entry point.
+    }
+  }
+
+  Future<void> _restoreBackgroundJob() async {
+    final status = await AiTaggingBackground.readStatus();
+    if (!mounted || status == null) return;
+    final state = '${status['state'] ?? ''}';
+    if (state != 'running' && state != 'starting') return;
+    final jobId = '${status['jobId'] ?? ''}';
+    if (jobId.isEmpty) return;
+    final updatedAt = (status['updatedAt'] as num?)?.toInt() ?? 0;
+    if (updatedAt > 0 &&
+        DateTime.now().millisecondsSinceEpoch - updatedAt > 2 * 60 * 1000) {
+      return;
+    }
+    _backgroundJobId = jobId;
+    setState(() {
+      _running = true;
+      _stopRequested = false;
+      _done = (status['done'] as num?)?.toInt() ?? 0;
+      _total = (status['total'] as num?)?.toInt() ?? _images.length;
+      _jobMessage = '${status['message'] ?? ''}';
+    });
+    final finalStatus = await _waitForBackgroundJob(jobId);
+    await _finishBackgroundJob(finalStatus);
+    if (mounted) {
+      setState(() {
+        _running = false;
+        _backgroundJobId = null;
+      });
+    }
   }
 
   void _say(String message) {
@@ -448,9 +493,76 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   Future<void> _requestStop() async {
     if (_stopRequested) return;
     setState(() => _stopRequested = true);
-    _say('正在停止：当前这一张处理完就结束…');
+    _say('正在停止后台任务：当前这一张处理完就结束…');
     if (settings.aiTaggingUseOnDevice) {
-      await OnDeviceWd14Tagger.cancel();
+      await AiTaggingBackground.cancelJob();
+    }
+  }
+
+  Future<Map<String, dynamic>> _waitForBackgroundJob(String jobId) async {
+    final startedWaiting = DateTime.now();
+    while (mounted) {
+      final status = await AiTaggingBackground.readStatus();
+      if (!mounted) break;
+      if (status != null && '${status['jobId'] ?? ''}' == jobId) {
+        final state = '${status['state'] ?? ''}';
+        final done = (status['done'] as num?)?.toInt() ?? _done;
+        final total = (status['total'] as num?)?.toInt() ?? _total;
+        final message = '${status['message'] ?? ''}';
+        if (done != _done || total != _total || message != _jobMessage) {
+          setState(() {
+            _done = done;
+            _total = total;
+            _jobMessage = message;
+          });
+        }
+        if (state == 'completed' || state == 'cancelled' || state == 'failed') {
+          return status;
+        }
+      } else if (DateTime.now().difference(startedWaiting) >
+          (_stopRequested
+              ? const Duration(seconds: 4)
+              : const Duration(seconds: 30))) {
+        return {
+          'state': _stopRequested ? 'cancelled' : 'failed',
+          'message': _stopRequested
+              ? '已停止。'
+              : '系统后台任务未返回状态；请关闭电池优化后再试。',
+        };
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
+    return const {'state': 'detached', 'message': '页面已关闭，后台任务仍在继续。'};
+  }
+
+  Future<void> _finishBackgroundJob(Map<String, dynamic> status) async {
+    final state = '${status['state'] ?? ''}';
+    final terminal =
+        state == 'completed' || state == 'cancelled' || state == 'failed';
+    if (terminal) {
+      await AiTaggingBackground.reloadLibraryCaches();
+    }
+    if (!mounted) return;
+    if (!terminal) return;
+    final tagged = (status['tagged'] as num?)?.toInt() ?? 0;
+    final message = '${status['message'] ?? ''}';
+    final stats = '${status['stats'] ?? ''}';
+    final done = (status['done'] as num?)?.toInt() ?? _done;
+    final total = (status['total'] as num?)?.toInt() ?? _total;
+    setState(() {
+      _done = done;
+      _total = total;
+      _jobMessage = message;
+    });
+    if (state == 'failed') {
+      _say('出错：$message');
+    } else if (state == 'cancelled') {
+      if (message.isNotEmpty) _say(message);
+      if (tagged > 0) _say('已保存的标签保持不变。');
+    } else {
+      if (message.isNotEmpty) _say(message);
+      if (stats.isNotEmpty) _say(stats);
+      if (tagged > 0) unawaited(_refreshLearningStatus());
     }
   }
 
@@ -469,11 +581,11 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       _stopRequested = false;
       _done = 0;
       _total = entries.length;
+      _jobMessage = '';
       _log.clear();
     });
     _say('开始处理 ${entries.length} 张图片…');
     final useOnDevice = settings.aiTaggingUseOnDevice;
-    var ownsBackground = false;
     // exactly the 448 px WD14 eats: a bigger thumbnail is only decoded, encoded
     // and shipped so the server can throw the extra pixels away. The extent is
     // in DIP and the platform multiplies it back by the ratio, hence the division.
@@ -482,16 +594,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     var tagged = 0, empty = 0, failed = 0;
     final stats = AiTaggingStats();
     try {
-      if (useOnDevice) {
-        // Start the foreground service before any model loading so leaving the
-        // app immediately after tapping Start does not freeze the run.
-        ownsBackground = await OnDeviceWd14Tagger.beginBackground();
-        if (ownsBackground) {
-          _say('已开启后台服务：切到其他应用也会继续识别。');
-        } else {
-          _say('提示：未能开启后台服务，切到后台后系统可能暂停识别。');
-        }
-      }
       // Saved slice by slice instead of at the end: an interrupted run (phone
       // killed, cable pulled, computer gone) then keeps every tag the computer
       // had already answered, which is the difference between losing a batch and
@@ -530,25 +632,25 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
         if (!_deviceInstalled) {
           throw const AiTaggingException('手机上的 WD14 模型还没安装。先点“下载 WD14 到手机”。');
         }
-        if (!OnDeviceWd14Tagger.isLoaded && !await OnDeviceWd14Tagger.load()) {
-          throw const AiTaggingException('WD14 模型加载失败，可能内存不足。');
+        final permissionNotice =
+            await AiTaggingBackground.prepareBackgroundPermissions();
+        if (permissionNotice != null) {
+          _say('提示：$permissionNotice');
         }
-        _say('使用手机本地 WD14：不上传缩略图');
-        await OnDeviceWd14Tagger.tag(
-          entries,
-          extentDip: extentDip,
+        final jobId = await AiTaggingBackground.startJob(
+          entries: entries,
           threshold: settings.aiTaggingMinScore,
           concurrency: settings.aiTaggingConcurrency,
           maxCharacters: settings.aiTaggingMaxCharacters,
+          includeGeneral: _includeGeneral,
           learning: _canUseDeviceLearning,
           seriesFilter: seriesFilter,
-          stats: stats,
-          isCancelled: () => _stopRequested,
-          onProgress: (done, total) {
-            if (mounted) setState(() => _done = done);
-          },
-          onOutcomes: save,
         );
+        _backgroundJobId = jobId;
+        _say('已交给系统后台任务：切到其他应用、锁屏后也会继续识别。');
+        final finalStatus = await _waitForBackgroundJob(jobId);
+        await _finishBackgroundJob(finalStatus);
+        return;
       } else {
         // What the user typed first, then the USB tunnel: with the cable plugged
         // in (`tools\phone_link.cmd`) the run works with no Wi-Fi at all, without
@@ -584,13 +686,14 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
         _say('已经存下来的：$tagged 张写了标签，$empty 张没认出来，$failed 张失败。');
       }
     } finally {
-      if (useOnDevice) {
-        // Free the ONNX session after every run instead of keeping hundreds
-        // of MB resident while the app is in the background.
-        await OnDeviceWd14Tagger.unload();
+      if (mounted) {
+        setState(() {
+          _running = false;
+          _backgroundJobId = null;
+        });
+      } else {
+        _backgroundJobId = null;
       }
-      if (ownsBackground) await OnDeviceWd14Tagger.endBackground();
-      if (mounted) setState(() => _running = false);
     }
   }
 
@@ -1227,6 +1330,14 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                 ),
                 const SizedBox(height: 4),
                 Text('$_done / $_total'),
+                if (_jobMessage.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    _jobMessage,
+                    style: theme.textTheme.bodySmall,
+                    textAlign: TextAlign.center,
+                  ),
+                ],
               ],
             ),
           const SizedBox(height: 8),

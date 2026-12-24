@@ -58,6 +58,13 @@ class AppTags with ChangeNotifier {
     if (toRemove.isNotEmpty) await localMediaDb.removeAppTags(toRemove);
   }
 
+  /// Reloads tags written by another engine/isolate sharing the same DB.
+  Future<void> reload() async {
+    await init();
+    _generation++;
+    notifyListeners();
+  }
+
   int get entryCount => _byEntry.length;
 
   /// every tag in the store, for the tag filter grid

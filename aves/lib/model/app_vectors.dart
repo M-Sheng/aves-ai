@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:aves/model/app_vector.dart';
 import 'package:aves/services/common/services.dart';
@@ -59,6 +58,12 @@ class AppVectors with ChangeNotifier {
   Future<void> init() async {
     _byEntry = await localMediaDb.loadAppVectors();
     _invalidate();
+  }
+
+  /// Reloads vectors written by another engine/isolate sharing the same DB.
+  Future<void> reload() async {
+    await init();
+    notifyListeners();
   }
 
   AppVector? of(int entryId) => _byEntry[entryId];
