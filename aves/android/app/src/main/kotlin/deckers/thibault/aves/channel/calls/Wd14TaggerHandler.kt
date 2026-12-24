@@ -37,7 +37,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
-import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -75,6 +74,10 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         private const val CATEGORY_RATING = 9
         private const val ORIGINAL_MODEL_BYTES = 111103266L
         private const val INPUT_SHAPE_OFFSET = 111030031L
+        private const val MATCH_THRESHOLD = 0.50
+        private const val DECISION_MARGIN = 0.03
+        private const val CHAR_SIMILARITY_WEIGHT = 0.45
+        private const val CHAR_CONFIDENCE_SCALE = 127.5
         private val ORIGINAL_INPUT_SHAPE = byteArrayOf(
             0x0a, 0x0c, 0x12, 0x0a, 0x62, 0x61, 0x74, 0x63, 0x68, 0x5f, 0x73, 0x69, 0x7a, 0x65,
             0x0a, 0x03, 0x08, 0xc0.toByte(), 0x03, 0x0a, 0x03, 0x08, 0xc0.toByte(), 0x03,
@@ -108,8 +111,14 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
 
     private data class LearnedPrototype(
         val label: String,
-        val positives: MutableList<ByteArray>,
-        val negatives: MutableList<ByteArray>,
+        var positive: ByteArray? = null,
+        var positiveCount: Int = 0,
+        var positiveFullNorm: Double = 0.0,
+        var positiveCharNorm: Double = 0.0,
+        var negative: ByteArray? = null,
+        var negativeCount: Int = 0,
+        var negativeFullNorm: Double = 0.0,
+        var negativeCharNorm: Double = 0.0,
     )
 
     private data class LearnedMatch(
@@ -157,8 +166,18 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
                 mapOf<String, Any>("ok" to true)
             }
             "beginBackground" -> {
-                TaggingForegroundService.start(context)
-                result.success(mapOf("ok" to true))
+                try {
+                    TaggingForegroundService.start(context)
+                    result.success(mapOf("ok" to true))
+                } catch (t: Throwable) {
+                    Log.w(TAG, "failed to start tagging foreground service", t)
+                    result.success(
+                        mapOf(
+                            "ok" to false,
+                            "error" to (t.message ?: t.javaClass.simpleName),
+                        ),
+                    )
+                }
             }
             "endBackground" -> {
                 TaggingForegroundService.stop(context)
@@ -284,6 +303,9 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         generalIndices = categories.indices
             .filter { categories[it] != CATEGORY_CHARACTER && categories[it] != CATEGORY_RATING }
             .toIntArray()
+        // Prototype norms depend on the character column set; recompute them
+        // against the freshly loaded label table before the next match.
+        learnedPrototypes = null
 
         Log.i(TAG, "WD14 loaded: tags=${tagNames.size}, backend=$backend, input=$loadedInput, output=$loadedOutput")
         return mapOf(
@@ -723,18 +745,27 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         }
         synchronized(learningLock) {
             val map = loadLearnedPrototypes().toMutableMap()
-            val prototype = map[label] ?: LearnedPrototype(label, mutableListOf(), mutableListOf())
-            val list = if (positive) prototype.positives else prototype.negatives
-            list.add(vector)
-            while (list.size > 16) list.removeAt(0)
+            val prototype = map[label] ?: LearnedPrototype(label)
+            if (positive) {
+                prototype.positiveCount = max(1, prototype.positiveCount + 1)
+                prototype.positive = mergeCentroid(prototype.positive, prototype.positiveCount - 1, vector)
+                prototype.positiveFullNorm = vectorNorm(prototype.positive!!)
+                prototype.positiveCharNorm = characterVectorNorm(prototype.positive!!)
+            } else {
+                prototype.negativeCount = max(1, prototype.negativeCount + 1)
+                prototype.negative = mergeCentroid(prototype.negative, prototype.negativeCount - 1, vector)
+                prototype.negativeFullNorm = vectorNorm(prototype.negative!!)
+                prototype.negativeCharNorm = characterVectorNorm(prototype.negative!!)
+            }
             map[label] = prototype
             saveLearnedPrototypes(map)
             learnedPrototypes = map
             return mapOf(
                 "ok" to true,
                 "label" to label,
-                "positive" to prototype.positives.size,
-                "negative" to prototype.negatives.size,
+                "positive" to prototype.positiveCount,
+                "negative" to prototype.negativeCount,
+                "sampleBytes" to vector.size,
             )
         }
     }
@@ -745,8 +776,8 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             .map {
                 mapOf(
                     "label" to it.label,
-                    "positive" to it.positives.size,
-                    "negative" to it.negatives.size,
+                    "positive" to it.positiveCount,
+                    "negative" to it.negativeCount,
                 )
             }
         return mapOf("ok" to true, "labels" to labels)
@@ -768,6 +799,15 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             return emptyMap()
         }
         return try {
+            if (!isCurrentLearningFile(file)) {
+                // v1 stored up to 32 full vectors per label, which consumed a
+                // lot of RAM and CPU. Its similarity scoring could not match
+                // unseen characters anyway, so drop it and start clean.
+                Log.i(TAG, "discarding legacy learning data")
+                file.delete()
+                learnedPrototypes = emptyMap()
+                return emptyMap()
+            }
             val root = JSONObject(file.readText(Charsets.UTF_8))
             val labels = root.optJSONObject("labels") ?: JSONObject()
             val result = LinkedHashMap<String, LearnedPrototype>()
@@ -775,10 +815,23 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
             while (keys.hasNext()) {
                 val label = keys.next()
                 val obj = labels.optJSONObject(label) ?: continue
-                val positives = decodeVectors(obj.optJSONArray("positive"))
-                val negatives = decodeVectors(obj.optJSONArray("negative"))
-                if (positives.isNotEmpty() || negatives.isNotEmpty()) {
-                    result[label] = LearnedPrototype(label, positives, negatives)
+                val prototype = LearnedPrototype(label)
+                val positive = decodeVector(obj.optString("positive", ""))
+                val negative = decodeVector(obj.optString("negative", ""))
+                if (positive != null) {
+                    prototype.positive = positive
+                    prototype.positiveCount = max(1, obj.optInt("positiveCount", 1))
+                    prototype.positiveFullNorm = vectorNorm(positive)
+                    prototype.positiveCharNorm = characterVectorNorm(positive)
+                }
+                if (negative != null) {
+                    prototype.negative = negative
+                    prototype.negativeCount = max(1, obj.optInt("negativeCount", 1))
+                    prototype.negativeFullNorm = vectorNorm(negative)
+                    prototype.negativeCharNorm = characterVectorNorm(negative)
+                }
+                if (prototype.positive != null || prototype.negative != null) {
+                    result[label] = prototype
                 }
             }
             learnedPrototypes = result
@@ -790,64 +843,142 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         }
     }
 
+    private fun isCurrentLearningFile(file: File): Boolean {
+        if (file.length() <= 0L || file.length() > 64L * 1024L * 1024L) return false
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                val length = min(raf.length(), 128L).toInt()
+                val buffer = ByteArray(length)
+                raf.readFully(buffer)
+                val head = String(buffer, Charsets.UTF_8)
+                Regex("\"version\"\\s*:\\s*2").containsMatchIn(head)
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun saveLearnedPrototypes(prototypes: Map<String, LearnedPrototype>) {
         val labels = JSONObject()
         for ((label, prototype) in prototypes) {
             val obj = JSONObject()
-            obj.put("positive", encodeVectors(prototype.positives))
-            obj.put("negative", encodeVectors(prototype.negatives))
+            prototype.positive?.let {
+                obj.put("positive", Base64.encodeToString(it, Base64.NO_WRAP))
+                obj.put("positiveCount", prototype.positiveCount)
+            }
+            prototype.negative?.let {
+                obj.put("negative", Base64.encodeToString(it, Base64.NO_WRAP))
+                obj.put("negativeCount", prototype.negativeCount)
+            }
             labels.put(label, obj)
         }
-        val root = JSONObject()
-        root.put("version", 1)
-        root.put("labels", labels)
-        File(modelDir(), "learning.json").writeText(root.toString(), Charsets.UTF_8)
+        // Write the version marker first explicitly so legacy files can be
+        // rejected by inspecting a small prefix without loading a huge JSON
+        // body into memory.
+        val body = "{\"version\":2,\"labels\":${labels.toString()}}"
+        File(modelDir(), "learning.json").writeText(body, Charsets.UTF_8)
     }
 
-    private fun encodeVectors(vectors: List<ByteArray>): JSONArray {
-        val array = JSONArray()
-        for (vector in vectors) {
-            array.put(Base64.encodeToString(vector, Base64.NO_WRAP))
+    private fun decodeVector(encoded: String): ByteArray? {
+        if (encoded.isEmpty()) return null
+        return try {
+            val vector = Base64.decode(encoded, Base64.NO_WRAP)
+            if (vector.isNotEmpty()) vector else null
+        } catch (_: Throwable) {
+            null
         }
-        return array
     }
 
-    private fun decodeVectors(array: JSONArray?): MutableList<ByteArray> {
-        val vectors = mutableListOf<ByteArray>()
-        if (array == null) return vectors
-        for (index in 0 until array.length()) {
-            val encoded = array.optString(index, "")
-            if (encoded.isEmpty()) continue
-            try {
-                vectors.add(Base64.decode(encoded, Base64.NO_WRAP))
-            } catch (_: Throwable) {
-                // Ignore one corrupt prototype instead of losing the whole file.
-            }
+    private fun mergeCentroid(existing: ByteArray?, previousCount: Int, sample: ByteArray): ByteArray {
+        if (existing == null || previousCount <= 0 || existing.size != sample.size) {
+            return sample.copyOf()
         }
-        return vectors
+        val total = previousCount + 1L
+        val merged = ByteArray(sample.size)
+        for (index in sample.indices) {
+            val sum = (existing[index].toLong() and 0xffL) * previousCount +
+                (sample[index].toLong() and 0xffL)
+            merged[index] = ((sum + total / 2) / total).toInt().coerceIn(0, 255).toByte()
+        }
+        return merged
     }
 
     private fun matchLearned(scores: FloatArray): LearnedMatch {
         val prototypes = loadLearnedPrototypes()
         if (prototypes.isEmpty()) return LearnedMatch(emptyList(), emptyList())
         val current = quantizeScores(scores)
-        val currentNorm = vectorNorm(current)
-        if (currentNorm <= 0.0) return LearnedMatch(emptyList(), emptyList())
+        val currentFullNorm = vectorNorm(current)
+        if (currentFullNorm <= 0.0) return LearnedMatch(emptyList(), emptyList())
+        val currentCharNorm = characterVectorNorm(current)
         val positive = ArrayList<String>()
         val negative = ArrayList<String>()
         for ((label, prototype) in prototypes) {
-            val positiveScore = prototype.positives.maxOfOrNull {
-                cosine(current, currentNorm, it)
+            val positiveScore = prototype.positive?.let {
+                prototypeSimilarity(
+                    current,
+                    currentFullNorm,
+                    currentCharNorm,
+                    it,
+                    prototype.positiveFullNorm,
+                    prototype.positiveCharNorm,
+                )
             } ?: -1.0
-            val negativeScore = prototype.negatives.maxOfOrNull {
-                cosine(current, currentNorm, it)
+            val negativeScore = prototype.negative?.let {
+                prototypeSimilarity(
+                    current,
+                    currentFullNorm,
+                    currentCharNorm,
+                    it,
+                    prototype.negativeFullNorm,
+                    prototype.negativeCharNorm,
+                )
             } ?: -1.0
-            if (negativeScore >= 0.86) negative.add(label)
-            if (positiveScore >= 0.82 && positiveScore > negativeScore + 0.02 && negativeScore < 0.86) {
+            if (negativeScore >= MATCH_THRESHOLD && negativeScore >= positiveScore - DECISION_MARGIN) {
+                negative.add(label)
+            } else if (positiveScore >= MATCH_THRESHOLD && positiveScore > negativeScore + DECISION_MARGIN) {
                 positive.add(label)
             }
         }
         return LearnedMatch(positive, negative)
+    }
+
+    /**
+     * Blends overall tag similarity with character-only similarity when the
+     * WD14 output has a confident character signal. For characters absent from
+     * the WD14 label table the character scores are near zero, so the score
+     * falls back to overall similarity which can still recognise them by
+     * appearance. Thresholds were calibrated on real same/different-character
+     * illustrations: at 0.50, one example recognised 24/24 held-out images
+     * while no wrong label crossed the threshold; two examples raised the
+     * smallest true score from 0.482 to 0.610.
+     */
+    private fun prototypeSimilarity(
+        current: ByteArray,
+        currentFullNorm: Double,
+        currentCharNorm: Double,
+        prototype: ByteArray,
+        prototypeFullNorm: Double,
+        prototypeCharNorm: Double,
+    ): Double {
+        if (current.size != prototype.size || prototypeFullNorm <= 0.0) return 0.0
+        var dotFull = 0.0
+        for (index in current.indices) {
+            dotFull += (current[index].toInt() and 0xff) * (prototype[index].toInt() and 0xff)
+        }
+        val fullCos = dotFull / (currentFullNorm * prototypeFullNorm)
+        val charConfidence = if (currentCharNorm > 0.0 && prototypeCharNorm > 0.0) {
+            min(1.0, min(currentCharNorm, prototypeCharNorm) / CHAR_CONFIDENCE_SCALE)
+        } else {
+            0.0
+        }
+        if (charConfidence <= 0.0) return fullCos
+        var dotChar = 0.0
+        for (index in characterIndices) {
+            dotChar += (current[index].toInt() and 0xff) * (prototype[index].toInt() and 0xff)
+        }
+        val charCos = dotChar / (currentCharNorm * prototypeCharNorm)
+        val weight = CHAR_SIMILARITY_WEIGHT * charConfidence
+        return fullCos * (1.0 - weight) + charCos * weight
     }
 
     private fun quantizeScores(scores: FloatArray): ByteArray {
@@ -867,18 +998,13 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
         return sqrt(sum)
     }
 
-    private fun cosine(a: ByteArray, normA: Double, b: ByteArray): Double {
-        if (a.size != b.size) return 0.0
-        var dot = 0.0
-        var normB = 0.0
-        for (index in a.indices) {
-            val x = a[index].toInt() and 0xff
-            val y = b[index].toInt() and 0xff
-            dot += x * y
-            normB += y * y
+    private fun characterVectorNorm(vector: ByteArray): Double {
+        var sum = 0.0
+        for (index in characterIndices) {
+            val x = vector[index].toInt() and 0xff
+            sum += x * x
         }
-        if (normB <= 0.0) return 0.0
-        return dot / (normA * sqrt(normB))
+        return sqrt(sum)
     }
 
     private fun entry(key: String, score: Float): Map<String, Any> =

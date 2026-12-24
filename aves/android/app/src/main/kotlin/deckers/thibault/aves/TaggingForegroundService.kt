@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
@@ -22,6 +23,7 @@ import androidx.core.content.ContextCompat
  */
 class TaggingForegroundService : Service() {
     companion object {
+        private const val TAG = "TaggingForegroundService"
         private const val CHANNEL_ID = "aves_ai_tagging_background"
         private const val NOTIFICATION_ID = 0x4149
 
@@ -43,9 +45,15 @@ class TaggingForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startAsForeground()
-        acquireWakeLock()
-        return START_NOT_STICKY
+        return try {
+            startAsForeground()
+            acquireWakeLock()
+            START_NOT_STICKY
+        } catch (t: Throwable) {
+            Log.e(TAG, "failed to enter foreground", t)
+            stopSelf()
+            START_NOT_STICKY
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -60,11 +68,15 @@ class TaggingForegroundService : Service() {
     override fun onDestroy() {
         if (wakeLock?.isHeld == true) wakeLock?.release()
         wakeLock = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "failed to stop foreground notification", t)
         }
         super.onDestroy()
     }

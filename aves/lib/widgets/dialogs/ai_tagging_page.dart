@@ -72,6 +72,9 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     _serverController.dispose();
     _tokenController.dispose();
     _manualTagsController.dispose();
+    if (!_running && settings.aiTaggingUseOnDevice) {
+      unawaited(OnDeviceWd14Tagger.unload());
+    }
     super.dispose();
   }
 
@@ -135,24 +138,108 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       _say('本地原型学习失败：${AiTaggingService.describeError(error)}');
       return false;
     } finally {
+      if (!_running) await OnDeviceWd14Tagger.unload();
       if (mounted) setState(() => _learning = false);
     }
   }
 
-  Future<void> _offerLearningForNewCharacters(
+  /// Trains several positive/negative examples in one session: loads the
+  /// model once, keeps the foreground service alive, then always releases both
+  /// the model memory and the service.
+  Future<int> _learnMany(
+    List<({AvesEntry entry, String tag, bool positive})> samples, {
+    String label = '本地原型学习',
+  }) async {
+    if (samples.isEmpty || !_canUseDeviceLearning || !mounted) return 0;
+    setState(() => _learning = true);
+    final backgroundStarted = await OnDeviceWd14Tagger.beginBackground();
+    var succeeded = 0;
+    try {
+      if (!OnDeviceWd14Tagger.isLoaded && !await OnDeviceWd14Tagger.load()) {
+        _say('WD14 模型加载失败，无法学习。');
+        return 0;
+      }
+      for (var index = 0; index < samples.length; index++) {
+        final sample = samples[index];
+        try {
+          await OnDeviceWd14Tagger.learnExample(
+            sample.entry,
+            sample.tag,
+            positive: sample.positive,
+          );
+          succeeded++;
+          if ((index + 1) % 4 == 0 || index == samples.length - 1) {
+            _say('$label：${index + 1}/${samples.length}');
+          }
+        } catch (error) {
+          final shown = AiTagTranslation.display(
+            sample.tag,
+            chinese: settings.aiTaggingUseChinese,
+          );
+          _say('「$shown」学习失败：${AiTaggingService.describeError(error)}');
+        }
+      }
+      _say('$label完成：$succeeded/${samples.length} 个样本已保存。');
+      unawaited(_refreshLearningStatus());
+      return succeeded;
+    } finally {
+      await OnDeviceWd14Tagger.unload();
+      if (backgroundStarted) await OnDeviceWd14Tagger.endBackground();
+      if (mounted) setState(() => _learning = false);
+    }
+  }
+
+  Future<void> _offerLearningForCharacterTags(
     AvesEntry example,
     Iterable<String> addedTags,
   ) async {
     if (!_canUseDeviceLearning) return;
-    final unknown = addedTags
-        .where(
-          (tag) =>
-              AiTagTranslation.isCharacterTag(tag) &&
-              !AiTagTranslation.isKnownCharacter(tag),
-        )
+    final characters = addedTags
+        .where(AiTagTranslation.isCharacterTag)
         .toList(growable: false);
-    if (unknown.isEmpty) return;
-    final shown = unknown
+    if (characters.isEmpty) return;
+    final unknown = characters
+        .where((tag) => !AiTagTranslation.isKnownCharacter(tag))
+        .toList(growable: false);
+    final shown = characters
+        .map(
+          (tag) => AiTagTranslation.display(
+            tag,
+            chinese: settings.aiTaggingUseChinese,
+          ),
+        )
+        .join('、');
+    final message = unknown.isNotEmpty
+        ? '「$shown」不在内置角色表里。\n\n'
+              '是否把这张图片保存为该角色的本地原型样本？\n'
+              '只记录手机本地的模型特征，不上传图片，也不改原始 ONNX 权重。'
+              '以后遇到相似图片时，测试版可以自动补上这个新角色标签。'
+        : '把「$shown」保存为这张图片的本地原型正样本吗？\n\n'
+              '用于补充 WD14 在当前画风下漏识别的情况；'
+              '只保存手机本地模型特征，不上传图片，也不改原始 ONNX 权重。';
+    final confirmed = await showConfirmationDialog(
+      context: context,
+      message: message,
+      ok: '保存并学习',
+      cancel: '先不学习',
+    );
+    if (!confirmed || !mounted) return;
+    await _learnMany([
+      for (final tag in characters) (entry: example, tag: tag, positive: true),
+    ], label: '角色标签学习');
+  }
+
+  Future<void> _offerLearningForBulkTags(
+    Iterable<String> addedTags,
+    List<AvesEntry> images,
+  ) async {
+    if (!_canUseDeviceLearning || images.isEmpty) return;
+    final characters = addedTags
+        .where(AiTagTranslation.isCharacterTag)
+        .toList(growable: false);
+    if (characters.isEmpty) return;
+    final sampleImages = images.take(8).toList(growable: false);
+    final shown = characters
         .map(
           (tag) => AiTagTranslation.display(
             tag,
@@ -163,16 +250,66 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     final confirmed = await showConfirmationDialog(
       context: context,
       message:
-          '「$shown」不在内置标签库里。\n\n'
-          '是否把这张图片保存为该角色的本地原型样本？\n'
-          '只记录手机本地的模型特征，不上传图片，也不改原始 ONNX 权重。'
-          '以后遇到相似图片时，测试版可以自动补上这个新角色标签。',
-      ok: '保存并学习',
+          '要用这批图片学习本地原型吗？\n\n'
+          '角色标签：$shown\n'
+          '将取前 ${sampleImages.length} 张已标记图片提取本地特征'
+          '（共 ${sampleImages.length * characters.length} 个样本）。'
+          '训练期间会短暂耗电，不上传图片。\n\n'
+          '完成后再运行 AI 分类，测试版就会尝试识别这些角色。',
+      ok: '开始学习',
       cancel: '先不学习',
     );
     if (!confirmed || !mounted) return;
-    for (final tag in unknown) {
-      await _learnPrototype(example, tag, positive: true);
+    await _learnMany([
+      for (final entry in sampleImages)
+        for (final tag in characters) (entry: entry, tag: tag, positive: true),
+    ], label: '批量标签学习');
+  }
+
+  Future<void> _learnFromExistingTags() async {
+    if (!_canUseDeviceLearning) {
+      _say('请先开启“手机本机识别”和“本地原型学习”。');
+      return;
+    }
+    final byTag = <String, List<AvesEntry>>{};
+    for (final entry in _images) {
+      for (final tag in appTags.tagsOf(entry.id)) {
+        if (!AiTagTranslation.isCharacterTag(tag)) continue;
+        final list = byTag.putIfAbsent(tag, () => <AvesEntry>[]);
+        if (list.length < 4) list.add(entry);
+      }
+    }
+    if (byTag.isEmpty) {
+      _say('当前列表里没有带「角色|…」标签的图片。');
+      return;
+    }
+    final tags = byTag.keys.toList()..sort();
+    final samples = <({AvesEntry entry, String tag, bool positive})>[];
+    for (var round = 0; round < 4 && samples.length < 24; round++) {
+      for (final tag in tags) {
+        final entries = byTag[tag]!;
+        if (round < entries.length) {
+          samples.add((entry: entries[round], tag: tag, positive: true));
+        }
+        if (samples.length >= 24) break;
+      }
+    }
+    final distinctImages = samples.map((s) => s.entry.id).toSet().length;
+    final confirmed = await showConfirmationDialog(
+      context: context,
+      message:
+          '从图库已标记的角色标签学习本地原型？\n\n'
+          '将在本机分析 $distinctImages 张图片，更新 ${tags.length} 个角色标签'
+          '（最多 24 个样本，每个标签最多 4 张）。\n'
+          '需要运行若干次 WD14 特征提取，可能耗时十几秒并暂时发热；'
+          '不上传图片，不改原始 ONNX 权重。',
+      ok: '开始学习',
+      cancel: '取消',
+    );
+    if (!confirmed || !mounted) return;
+    await _learnMany(samples, label: '图库角色学习');
+    if (mounted) {
+      _say('提示：以后再次运行 AI 分类时，这些已学习的角色会被自动补标。');
     }
   }
 
@@ -335,7 +472,8 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       _log.clear();
     });
     _say('开始处理 ${entries.length} 张图片…');
-
+    final useOnDevice = settings.aiTaggingUseOnDevice;
+    var ownsBackground = false;
     // exactly the 448 px WD14 eats: a bigger thumbnail is only decoded, encoded
     // and shipped so the server can throw the extra pixels away. The extent is
     // in DIP and the platform multiplies it back by the ratio, hence the division.
@@ -344,6 +482,16 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     var tagged = 0, empty = 0, failed = 0;
     final stats = AiTaggingStats();
     try {
+      if (useOnDevice) {
+        // Start the foreground service before any model loading so leaving the
+        // app immediately after tapping Start does not freeze the run.
+        ownsBackground = await OnDeviceWd14Tagger.beginBackground();
+        if (ownsBackground) {
+          _say('已开启后台服务：切到其他应用也会继续识别。');
+        } else {
+          _say('提示：未能开启后台服务，切到后台后系统可能暂停识别。');
+        }
+      }
       // Saved slice by slice instead of at the end: an interrupted run (phone
       // killed, cable pulled, computer gone) then keeps every tag the computer
       // had already answered, which is the difference between losing a batch and
@@ -378,7 +526,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
         if (vectors.isNotEmpty) await appVectors.saveById(vectors);
       }
 
-      if (settings.aiTaggingUseOnDevice) {
+      if (useOnDevice) {
         if (!_deviceInstalled) {
           throw const AiTaggingException('手机上的 WD14 模型还没安装。先点“下载 WD14 到手机”。');
         }
@@ -436,6 +584,12 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
         _say('已经存下来的：$tagged 张写了标签，$empty 张没认出来，$failed 张失败。');
       }
     } finally {
+      if (useOnDevice) {
+        // Free the ONNX session after every run instead of keeping hundreds
+        // of MB resident while the app is in the background.
+        await OnDeviceWd14Tagger.unload();
+      }
+      if (ownsBackground) await OnDeviceWd14Tagger.endBackground();
       if (mounted) setState(() => _running = false);
     }
   }
@@ -471,6 +625,8 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     await appTags.setTagsById(writes);
     _manualTagsController.clear();
     _say('已给 ${images.length} 张图片添加：${tags.join('、')}');
+    if (!mounted) return;
+    await _offerLearningForBulkTags(tags, images);
   }
 
   String _currentManualTagSegment(String text) {
@@ -587,7 +743,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       '${AiTagTranslation.display(tag, chinese: settings.aiTaggingUseChinese)}',
     );
     if (!mounted) return;
-    await _offerLearningForNewCharacters(entry, {tag});
+    await _offerLearningForCharacterTags(entry, {tag});
   }
 
   Future<void> _renameEntryTag(AvesEntry entry, String tag) async {
@@ -869,6 +1025,13 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final learnedSamples = _learningLabels.fold<int>(
+      0,
+      (sum, item) =>
+          sum +
+          ((item['positive'] as num?)?.toInt() ?? 0) +
+          ((item['negative'] as num?)?.toInt() ?? 0),
+    );
     return Scaffold(
       appBar: AppBar(title: const Text('AI 打标签')),
       body: ListView(
@@ -970,6 +1133,12 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '添加或修改角色标签后，可点“从已标记图片学习”让模型从图库样本更新原型；'
+              '若识别仍不稳定，再补几张不同角度的样本。',
+              style: theme.textTheme.bodySmall,
             ),
           ],
           const Divider(height: 32),
@@ -1094,22 +1263,31 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                       setState(() => settings.aiTaggingLearningEnabled = value),
             title: const Text('本地原型学习（自优化）'),
             subtitle: const Text(
-              '给未知角色添加标签后保存本机特征样本；删错标签时可记为负样本。'
+              '添加角色标签或从已标记图片学习时保存本机特征质心；删错标签时可记为负样本。'
               '不上传图片，也不改原始 ONNX 权重。',
             ),
           ),
-          if (settings.aiTaggingLearningEnabled)
-            Row(
+          if (settings.aiTaggingLearningEnabled) ...[
+            Text(
+              _learningLabels.isEmpty
+                  ? '还没有本地学习样本'
+                  : '已学习 ${_learningLabels.length} 个标签 / $learnedSamples 个样本：'
+                        '${_learningLabels.take(4).map((item) => AiTagTranslation.display('${item['label'] ?? ''}', chinese: settings.aiTaggingUseChinese)).join('、')}'
+                        '${_learningLabels.length > 4 ? '…' : ''}',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
-                Expanded(
-                  child: Text(
-                    _learningLabels.isEmpty
-                        ? '还没有本地学习样本'
-                        : '已学习 ${_learningLabels.length} 个标签：'
-                              '${_learningLabels.take(4).map((item) => AiTagTranslation.display('${item['label'] ?? ''}', chinese: settings.aiTaggingUseChinese)).join('、')}'
-                              '${_learningLabels.length > 4 ? '…' : ''}',
-                    style: theme.textTheme.bodySmall,
-                  ),
+                OutlinedButton.icon(
+                  key: const ValueKey('ai-learn-existing'),
+                  onPressed: _running || _learning || !_canUseDeviceLearning
+                      ? null
+                      : _learnFromExistingTags,
+                  icon: const Icon(Icons.school_outlined),
+                  label: const Text('从已标记图片学习'),
                 ),
                 TextButton(
                   key: const ValueKey('ai-clear-learning'),
@@ -1120,6 +1298,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                 ),
               ],
             ),
+          ],
           const SizedBox(height: 12),
           Row(
             children: [
@@ -1306,13 +1485,17 @@ class _CharacterLookupDialogState extends State<_CharacterLookupDialog> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                   SizedBox(width: 12),
-                  Expanded(child: Text('正在查询公开百科…')),
+                  Expanded(child: Text('正在查询萌娘百科 / THBWiki…')),
                 ],
               );
             }
             final result = snapshot.data;
             if (result == null) {
-              return const Text('暂时没查到公开资料。\n可以确认角色名后，用当前图片保存本地原型样本。');
+              return const Text(
+                '没有查到公开资料。\n'
+                '已尝试萌娘百科、THBWiki 与中文维基百科；请检查网络，'
+                '或确认角色名后用当前图片保存本地原型样本。',
+              );
             }
             return SingleChildScrollView(
               child: Column(

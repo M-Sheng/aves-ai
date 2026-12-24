@@ -415,4 +415,39 @@ void main() {
     expect(learnArgs?['positive'], isTrue);
     expect((learnArgs?['entry'] as Map)['targetPixels'], 256);
   });
+
+  test('foreground-service session is idempotent and ends once', () async {
+    var starts = 0;
+    var stops = 0;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
+      call,
+    ) async {
+      switch (call.method) {
+        case 'beginBackground':
+          starts++;
+          return {'ok': true};
+        case 'endBackground':
+          stops++;
+          return {'ok': true};
+        default:
+          return null;
+      }
+    });
+    addTearDown(() async {
+      await OnDeviceWd14Tagger.endBackground();
+      messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, null);
+    });
+    await OnDeviceWd14Tagger.endBackground();
+    starts = 0;
+    stops = 0;
+
+    expect(await OnDeviceWd14Tagger.beginBackground(), isTrue);
+    expect(await OnDeviceWd14Tagger.beginBackground(), isFalse);
+    await OnDeviceWd14Tagger.endBackground();
+    await OnDeviceWd14Tagger.endBackground();
+    expect(starts, 1);
+    expect(stops, 1);
+  });
 }

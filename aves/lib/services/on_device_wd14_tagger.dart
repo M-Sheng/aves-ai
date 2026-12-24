@@ -44,6 +44,7 @@ class OnDeviceWd14Tagger {
   static const maxGeneralTags = 25;
 
   static bool _loaded = false;
+  static bool _backgroundActive = false;
   static int _tagCount = 0;
   static String _backend = 'CPU';
 
@@ -436,7 +437,7 @@ class OnDeviceWd14Tagger {
     }
 
     final characterLimit = maxCharacters.clamp(1, maxCharactersLimit);
-    final backgroundStarted = await _beginBackgroundTagging();
+    final backgroundStarted = await beginBackground();
     try {
       var cursor = 0;
       while (cursor < images.length) {
@@ -484,22 +485,34 @@ class OnDeviceWd14Tagger {
       if (saveInFlight != null) await saveInFlight;
       return outcomes;
     } finally {
-      if (backgroundStarted) await _endBackgroundTagging();
+      if (backgroundStarted) await endBackground();
     }
   }
 
-  static Future<bool> _beginBackgroundTagging() async {
+  /// Keeps the process and CPU awake while classification is running, so
+  /// switching to another app or turning the screen off does not pause the
+  /// Dart loop. Call this before any model loading when the user starts a run.
+  ///
+  /// Returns true only when this call started a new background session.
+  static Future<bool> beginBackground() async {
+    if (_backgroundActive) return false;
     try {
       final result = await channel.invokeMapMethod<String, dynamic>(
         'beginBackground',
       );
-      return result?['ok'] == true;
+      if (result?['ok'] == true) {
+        _backgroundActive = true;
+        return true;
+      }
     } catch (_) {
-      return false;
+      // Older native builds do not expose the foreground-service hooks.
     }
+    return false;
   }
 
-  static Future<void> _endBackgroundTagging() async {
+  static Future<void> endBackground() async {
+    if (!_backgroundActive) return;
+    _backgroundActive = false;
     try {
       await channel.invokeMethod<void>('endBackground');
     } catch (_) {

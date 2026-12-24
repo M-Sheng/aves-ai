@@ -446,4 +446,146 @@ void main() {
     await tester.pump();
     expect(settings.aiTaggingSeriesFilter, isEmpty);
   });
+
+  testWidgets(
+    'starts background service before loading and unloads after run',
+    (tester) async {
+      final events = <String>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
+        call,
+      ) async {
+        final method = call.method;
+        if (method != 'learningStatus') events.add(method);
+        switch (method) {
+          case 'status':
+            return {
+              'installed': true,
+              'loaded': false,
+              'dir': '/tmp/wd14',
+              'model': OnDeviceWd14Tagger.modelFile,
+              'tags': OnDeviceWd14Tagger.tagsFile,
+            };
+          case 'learningStatus':
+            return {'ok': true, 'labels': []};
+          case 'beginBackground':
+          case 'endBackground':
+          case 'unload':
+            return {'ok': true};
+          case 'load':
+            return {'ok': true, 'tags': 10861, 'backend': 'CPU'};
+          case 'inferBatch':
+            return {
+              'ok': true,
+              'results': [
+                {
+                  'ok': true,
+                  'fetchMs': 1,
+                  'ms': 2,
+                  'characters': [],
+                  'tags': [],
+                  'ratings': {},
+                },
+              ],
+            };
+          default:
+            return null;
+        }
+      });
+      addTearDown(() async {
+        await OnDeviceWd14Tagger.endBackground();
+        await OnDeviceWd14Tagger.unload();
+        messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, null);
+      });
+      settings.aiTaggingUseOnDevice = true;
+      settings.aiTaggingLearningEnabled = false;
+      settings.aiTaggingSeriesFilter = const [];
+      await appTags.clear();
+      await OnDeviceWd14Tagger.unload();
+      await tester.pumpWidget(
+        ChangeNotifierProvider<Settings>.value(
+          value: settings,
+          child: MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final start = find.text('开始本地打标签');
+      await tester.scrollUntilVisible(
+        start,
+        500,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      events.clear();
+      await tester.tap(start);
+      await tester.pumpAndSettle();
+
+      final begin = events.indexOf('beginBackground');
+      final load = events.indexOf('load');
+      final infer = events.indexOf('inferBatch');
+      final unload = events.lastIndexOf('unload');
+      final end = events.indexOf('endBackground');
+      expect(begin, greaterThanOrEqualTo(0));
+      expect(load, greaterThan(begin));
+      expect(infer, greaterThan(load));
+      expect(unload, greaterThan(infer));
+      expect(end, greaterThan(unload));
+      expect(events.where((event) => event == 'beginBackground'), hasLength(1));
+      expect(events.where((event) => event == 'endBackground'), hasLength(1));
+      expect(OnDeviceWd14Tagger.isLoaded, isFalse);
+    },
+  );
+
+  testWidgets('learns prototypes from already tagged library images', (
+    tester,
+  ) async {
+    final learnCalls = <Map<dynamic, dynamic>>[];
+    mockWd14Learning(onLearn: learnCalls.add);
+    settings.aiTaggingUseOnDevice = true;
+    settings.aiTaggingLearningEnabled = true;
+    settings.aiTaggingUseChinese = true;
+    settings.aiTaggingSeriesFilter = const [];
+    settings.aiTaggingDisabledTags = const [];
+    AiTagTranslation.setDisabledTags(const []);
+    await appTags.clear();
+    await appTags.setTags(1, {'角色|Chirizuka Ubame'});
+    addTearDown(() async {
+      settings.aiTaggingDisabledTags = const [];
+      AiTagTranslation.setDisabledTags(const []);
+      await appTags.clear();
+    });
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<Settings>.value(
+        value: settings,
+        child: MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final learnButton = find.byKey(const ValueKey('ai-learn-existing'));
+    await tester.scrollUntilVisible(
+      learnButton,
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    await tester.tap(learnButton);
+    await tester.pumpAndSettle();
+    expect(find.text('开始学习'), findsOneWidget);
+    await tester.tap(find.text('开始学习'));
+    await tester.pumpAndSettle();
+
+    expect(learnCalls, hasLength(1));
+    expect(learnCalls.single['label'], '角色|Chirizuka Ubame');
+    expect(learnCalls.single['positive'], isTrue);
+    await tester.scrollUntilVisible(
+      find.textContaining('图库角色学习完成'),
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    expect(find.textContaining('图库角色学习完成'), findsOneWidget);
+    expect(OnDeviceWd14Tagger.isLoaded, isFalse);
+  });
 }
