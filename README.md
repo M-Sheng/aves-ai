@@ -67,7 +67,7 @@
   <tr>
     <td align="center" width="50%">
       <a href="docs/evidence/ai-tagging.jpg"><img src="docs/evidence/ai-tagging.jpg" alt="手机本地 AI 打标设置" width="100%" /></a><br />
-      <sub>本机识别设置：4 线程、角色中文、批量大小与停止</sub>
+      <sub>本机识别设置：角色中文、只标角色、缩略图并发与停止</sub>
     </td>
     <td align="center" width="50%">
       <a href="docs/evidence/manage-tags.jpg"><img src="docs/evidence/manage-tags.jpg" alt="手动添加、改名和删除标签" width="100%" /></a><br />
