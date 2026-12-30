@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:aves/model/ai_experimental_tags.dart';
+import 'package:aves/model/ai_character_additions.dart';
 import 'package:aves/model/ai_tag_translation.dart';
 import 'package:aves/model/app_tags.dart';
 import 'package:aves/model/app_vector.dart';
@@ -11,7 +11,6 @@ import 'package:aves/model/entry/extensions/props.dart';
 import 'package:aves/model/settings/settings.dart';
 import 'package:aves/services/ai_tagging_background_service.dart';
 import 'package:aves/services/ai_tagging_service.dart';
-import 'package:aves/services/character_lookup_service.dart';
 import 'package:aves/services/on_device_wd14_tagger.dart';
 import 'package:aves/widgets/dialogs/aves_confirmation_dialog.dart';
 import 'package:material_ui/material_ui.dart';
@@ -44,14 +43,12 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   bool _skipTagged = true;
   bool _running = false;
   bool _stopRequested = false;
-  bool _learning = false;
   bool _deviceInstalled = false;
   bool _installingDeviceModel = false;
   double _installProgress = 0;
   String? _deviceModelError;
   String? _backgroundJobId;
   String _jobMessage = '';
-  List<Map<String, dynamic>> _learningLabels = const [];
   int _done = 0;
   int _total = 0;
   int _tagEditorImageIndex = 0;
@@ -69,7 +66,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     unawaited(_registerBackgroundEntry());
     unawaited(_restoreBackgroundJob());
     unawaited(_refreshDeviceModel());
-    unawaited(_refreshLearningStatus());
   }
 
   @override
@@ -141,242 +137,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       _deviceInstalled = installed;
       _deviceModelError = null;
     });
-  }
-
-  bool get _canUseDeviceLearning =>
-      settings.aiTaggingUseOnDevice && settings.aiTaggingLearningEnabled;
-
-  Future<void> _refreshLearningStatus() async {
-    final labels = await OnDeviceWd14Tagger.learningStatus();
-    if (!mounted) return;
-    setState(() => _learningLabels = labels);
-  }
-
-  Future<bool> _learnPrototype(
-    AvesEntry entry,
-    String tag, {
-    required bool positive,
-  }) async {
-    if (!_canUseDeviceLearning || !AiTagTranslation.isCharacterTag(tag)) {
-      return false;
-    }
-    setState(() => _learning = true);
-    try {
-      final result = await OnDeviceWd14Tagger.learnExample(
-        entry,
-        tag,
-        positive: positive,
-      );
-      final shown = AiTagTranslation.display(
-        tag,
-        chinese: settings.aiTaggingUseChinese,
-      );
-      final positives = (result['positive'] as num?)?.toInt() ?? 0;
-      final negatives = (result['negative'] as num?)?.toInt() ?? 0;
-      _say(
-        '${positive ? '正样本' : '负样本'}已保存到本地原型：$shown'
-        '（$positives 正 / $negatives 负）',
-      );
-      unawaited(_refreshLearningStatus());
-      return true;
-    } catch (error) {
-      _say('本地原型学习失败：${AiTaggingService.describeError(error)}');
-      return false;
-    } finally {
-      if (!_running) await OnDeviceWd14Tagger.unload();
-      if (mounted) setState(() => _learning = false);
-    }
-  }
-
-  /// Trains several positive/negative examples in one session: loads the
-  /// model once, keeps the foreground service alive, then always releases both
-  /// the model memory and the service.
-  Future<int> _learnMany(
-    List<({AvesEntry entry, String tag, bool positive})> samples, {
-    String label = '本地原型学习',
-  }) async {
-    if (samples.isEmpty || !_canUseDeviceLearning || !mounted) return 0;
-    setState(() => _learning = true);
-    final backgroundStarted = await OnDeviceWd14Tagger.beginBackground();
-    var succeeded = 0;
-    try {
-      if (!OnDeviceWd14Tagger.isLoaded && !await OnDeviceWd14Tagger.load()) {
-        _say('WD14 模型加载失败，无法学习。');
-        return 0;
-      }
-      for (var index = 0; index < samples.length; index++) {
-        final sample = samples[index];
-        try {
-          await OnDeviceWd14Tagger.learnExample(
-            sample.entry,
-            sample.tag,
-            positive: sample.positive,
-          );
-          succeeded++;
-          if ((index + 1) % 4 == 0 || index == samples.length - 1) {
-            _say('$label：${index + 1}/${samples.length}');
-          }
-        } catch (error) {
-          final shown = AiTagTranslation.display(
-            sample.tag,
-            chinese: settings.aiTaggingUseChinese,
-          );
-          _say('「$shown」学习失败：${AiTaggingService.describeError(error)}');
-        }
-      }
-      _say('$label完成：$succeeded/${samples.length} 个样本已保存。');
-      unawaited(_refreshLearningStatus());
-      return succeeded;
-    } finally {
-      await OnDeviceWd14Tagger.unload();
-      if (backgroundStarted) await OnDeviceWd14Tagger.endBackground();
-      if (mounted) setState(() => _learning = false);
-    }
-  }
-
-  Future<void> _offerLearningForCharacterTags(
-    AvesEntry example,
-    Iterable<String> addedTags,
-  ) async {
-    if (!_canUseDeviceLearning) return;
-    final characters = addedTags
-        .where(AiTagTranslation.isCharacterTag)
-        .toList(growable: false);
-    if (characters.isEmpty) return;
-    final unknown = characters
-        .where((tag) => !AiTagTranslation.isKnownCharacter(tag))
-        .toList(growable: false);
-    final shown = characters
-        .map(
-          (tag) => AiTagTranslation.display(
-            tag,
-            chinese: settings.aiTaggingUseChinese,
-          ),
-        )
-        .join('、');
-    final message = unknown.isNotEmpty
-        ? '「$shown」不在内置角色表里。\n\n'
-              '是否把这张图片保存为该角色的本地原型样本？\n'
-              '只记录手机本地的模型特征，不上传图片，也不改原始 ONNX 权重。'
-              '以后遇到相似图片时，测试版可以自动补上这个新角色标签。'
-        : '把「$shown」保存为这张图片的本地原型正样本吗？\n\n'
-              '用于补充 WD14 在当前画风下漏识别的情况；'
-              '只保存手机本地模型特征，不上传图片，也不改原始 ONNX 权重。';
-    final confirmed = await showConfirmationDialog(
-      context: context,
-      message: message,
-      ok: '保存并学习',
-      cancel: '先不学习',
-    );
-    if (!confirmed || !mounted) return;
-    await _learnMany([
-      for (final tag in characters) (entry: example, tag: tag, positive: true),
-    ], label: '角色标签学习');
-  }
-
-  Future<void> _offerLearningForBulkTags(
-    Iterable<String> addedTags,
-    List<AvesEntry> images,
-  ) async {
-    if (!_canUseDeviceLearning || images.isEmpty) return;
-    final characters = addedTags
-        .where(AiTagTranslation.isCharacterTag)
-        .toList(growable: false);
-    if (characters.isEmpty) return;
-    final sampleImages = images.take(8).toList(growable: false);
-    final shown = characters
-        .map(
-          (tag) => AiTagTranslation.display(
-            tag,
-            chinese: settings.aiTaggingUseChinese,
-          ),
-        )
-        .join('、');
-    final confirmed = await showConfirmationDialog(
-      context: context,
-      message:
-          '要用这批图片学习本地原型吗？\n\n'
-          '角色标签：$shown\n'
-          '将取前 ${sampleImages.length} 张已标记图片提取本地特征'
-          '（共 ${sampleImages.length * characters.length} 个样本）。'
-          '训练期间会短暂耗电，不上传图片。\n\n'
-          '完成后再运行 AI 分类，测试版就会尝试识别这些角色。',
-      ok: '开始学习',
-      cancel: '先不学习',
-    );
-    if (!confirmed || !mounted) return;
-    await _learnMany([
-      for (final entry in sampleImages)
-        for (final tag in characters) (entry: entry, tag: tag, positive: true),
-    ], label: '批量标签学习');
-  }
-
-  Future<void> _learnFromExistingTags() async {
-    if (!_canUseDeviceLearning) {
-      _say('请先开启“手机本机识别”和“本地原型学习”。');
-      return;
-    }
-    final byTag = <String, List<AvesEntry>>{};
-    for (final entry in _images) {
-      for (final tag in appTags.tagsOf(entry.id)) {
-        if (!AiTagTranslation.isCharacterTag(tag)) continue;
-        final list = byTag.putIfAbsent(tag, () => <AvesEntry>[]);
-        if (list.length < 4) list.add(entry);
-      }
-    }
-    if (byTag.isEmpty) {
-      _say('当前列表里没有带「角色|…」标签的图片。');
-      return;
-    }
-    final tags = byTag.keys.toList()..sort();
-    final samples = <({AvesEntry entry, String tag, bool positive})>[];
-    for (var round = 0; round < 4 && samples.length < 24; round++) {
-      for (final tag in tags) {
-        final entries = byTag[tag]!;
-        if (round < entries.length) {
-          samples.add((entry: entries[round], tag: tag, positive: true));
-        }
-        if (samples.length >= 24) break;
-      }
-    }
-    final distinctImages = samples.map((s) => s.entry.id).toSet().length;
-    final confirmed = await showConfirmationDialog(
-      context: context,
-      message:
-          '从图库已标记的角色标签学习本地原型？\n\n'
-          '将在本机分析 $distinctImages 张图片，更新 ${tags.length} 个角色标签'
-          '（最多 24 个样本，每个标签最多 4 张）。\n'
-          '需要运行若干次 WD14 特征提取，可能耗时十几秒并暂时发热；'
-          '不上传图片，不改原始 ONNX 权重。',
-      ok: '开始学习',
-      cancel: '取消',
-    );
-    if (!confirmed || !mounted) return;
-    await _learnMany(samples, label: '图库角色学习');
-    if (mounted) {
-      _say('提示：以后再次运行 AI 分类时，这些已学习的角色会被自动补标。');
-    }
-  }
-
-  Future<void> _clearLearning() async {
-    if (_learningLabels.isEmpty) {
-      _say('还没有可清除的本地学习数据。');
-      return;
-    }
-    final confirmed = await showConfirmationDialog(
-      context: context,
-      message:
-          '清除测试版保存的全部本地原型学习数据？\n\n'
-          '只删除 ${_learningLabels.length} 个标签的本地特征样本，'
-          '不会删除照片、图库标签或已下载的 WD14 模型。',
-      ok: '清除学习数据',
-      cancel: '取消',
-    );
-    if (!confirmed) return;
-    await OnDeviceWd14Tagger.clearLearning();
-    if (!mounted) return;
-    setState(() => _learningLabels = const []);
-    _say('已清除全部本地原型学习数据。');
   }
 
   Future<void> _manageDisabledTags() async {
@@ -525,9 +285,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
               : const Duration(seconds: 30))) {
         return {
           'state': _stopRequested ? 'cancelled' : 'failed',
-          'message': _stopRequested
-              ? '已停止。'
-              : '系统后台任务未返回状态；请关闭电池优化后再试。',
+          'message': _stopRequested ? '已停止。' : '系统后台任务未返回状态；请关闭电池优化后再试。',
         };
       }
       await Future<void>.delayed(const Duration(milliseconds: 400));
@@ -562,7 +320,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     } else {
       if (message.isNotEmpty) _say(message);
       if (stats.isNotEmpty) _say(stats);
-      if (tagged > 0) unawaited(_refreshLearningStatus());
     }
   }
 
@@ -643,7 +400,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
           concurrency: settings.aiTaggingConcurrency,
           maxCharacters: settings.aiTaggingMaxCharacters,
           includeGeneral: _includeGeneral,
-          learning: _canUseDeviceLearning,
           seriesFilter: seriesFilter,
         );
         _backgroundJobId = jobId;
@@ -728,8 +484,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     await appTags.setTagsById(writes);
     _manualTagsController.clear();
     _say('已给 ${images.length} 张图片添加：${tags.join('、')}');
-    if (!mounted) return;
-    await _offerLearningForBulkTags(tags, images);
   }
 
   String _currentManualTagSegment(String text) {
@@ -754,8 +508,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       tag,
       chinese: settings.aiTaggingUseChinese,
     );
-    final canTellModel =
-        _canUseDeviceLearning && AiTagTranslation.isCharacterTag(tag);
     final action = await showDialog<_TagDeleteAction>(
       context: context,
       builder: (context) => AlertDialog(
@@ -770,14 +522,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
               subtitle: const Text('只从这张图片移除'),
               onTap: () => Navigator.pop(context, _TagDeleteAction.remove),
             ),
-            if (canTellModel)
-              ListTile(
-                leading: const Icon(Icons.psychology_alt_outlined),
-                title: const Text('删除并告诉模型不是这个角色'),
-                subtitle: const Text('记录负样本，减少以后误报（测试版）'),
-                onTap: () =>
-                    Navigator.pop(context, _TagDeleteAction.removeAndTellModel),
-              ),
             ListTile(
               leading: const Icon(Icons.block),
               title: const Text('删除并永久禁用此标签'),
@@ -805,9 +549,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     final tags = {...appTags.tagsOf(entry.id)}..remove(tag);
     await appTags.setTagsById({entry.id: tags});
     _say('已从 ${entry.fileNameWithoutExtension ?? '当前图片'} 删除标签：$shown');
-    if (action == _TagDeleteAction.removeAndTellModel) {
-      await _learnPrototype(entry, tag, positive: false);
-    }
   }
 
   Future<String?> _askTagName({
@@ -845,8 +586,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       '已给 ${entry.fileNameWithoutExtension ?? '当前图片'} 添加标签：'
       '${AiTagTranslation.display(tag, chinese: settings.aiTaggingUseChinese)}',
     );
-    if (!mounted) return;
-    await _offerLearningForCharacterTags(entry, {tag});
   }
 
   Future<void> _renameEntryTag(AvesEntry entry, String tag) async {
@@ -870,46 +609,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       '已把标签 ${AiTagTranslation.display(tag, chinese: settings.aiTaggingUseChinese)} '
       '改成 ${AiTagTranslation.display(replacement, chinese: settings.aiTaggingUseChinese)}',
     );
-    if (!mounted || !_canUseDeviceLearning) return;
-    final oldIsCharacter = AiTagTranslation.isCharacterTag(tag);
-    final newIsCharacter = AiTagTranslation.isCharacterTag(replacement);
-    if (!oldIsCharacter && !newIsCharacter) return;
-    final notes = <String>[
-      if (oldIsCharacter)
-        '旧标签「${AiTagTranslation.display(tag, chinese: settings.aiTaggingUseChinese)}」'
-            '记作负样本（这张图片不是该角色）',
-      if (newIsCharacter)
-        '新标签「${AiTagTranslation.display(replacement, chinese: settings.aiTaggingUseChinese)}」'
-            '记作正样本（这张图片是该角色）',
-    ];
-    final confirmed = await showConfirmationDialog(
-      context: context,
-      message:
-          '要让测试版本地模型从这次标签修改中学习吗？\n\n'
-          '${notes.join('\n')}\n\n'
-          '只保存手机本地的模型特征，不上传图片，也不改原始 ONNX 权重。',
-      ok: '更新本地学习',
-      cancel: '暂不更新',
-    );
-    if (!confirmed || !mounted) return;
-    if (oldIsCharacter) await _learnPrototype(entry, tag, positive: false);
-    if (newIsCharacter) {
-      await _learnPrototype(entry, replacement, positive: true);
-    }
-  }
-
-  Future<void> _lookupEntryTag(AvesEntry entry, String tag) async {
-    final action = await showDialog<_LookupAction>(
-      context: context,
-      builder: (context) =>
-          _CharacterLookupDialog(tag: tag, canLearn: _canUseDeviceLearning),
-    );
-    if (action == null || !mounted) return;
-    if (action == _LookupAction.learnPositive) {
-      await _learnPrototype(entry, tag, positive: true);
-    } else if (action == _LookupAction.learnNegative) {
-      await _learnPrototype(entry, tag, positive: false);
-    }
   }
 
   Future<void> _clearEntryTags(AvesEntry entry) async {
@@ -1053,14 +752,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (AiTagTranslation.isCharacterTag(tag))
-                        IconButton(
-                          tooltip: '联网搜索角色资料',
-                          onPressed: _running || _learning
-                              ? null
-                              : () => _lookupEntryTag(entry, tag),
-                          icon: const Icon(Icons.travel_explore),
-                        ),
                       IconButton(
                         tooltip: '修改标签',
                         onPressed: _running
@@ -1128,13 +819,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final learnedSamples = _learningLabels.fold<int>(
-      0,
-      (sum, item) =>
-          sum +
-          ((item['positive'] as num?)?.toInt() ?? 0) +
-          ((item['negative'] as num?)?.toInt() ?? 0),
-    );
     return Scaffold(
       appBar: AppBar(title: const Text('AI 打标签')),
       body: ListView(
@@ -1239,8 +923,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
             ),
             const SizedBox(height: 6),
             Text(
-              '添加或修改角色标签后，可点“从已标记图片学习”让模型从图库样本更新原型；'
-              '若识别仍不稳定，再补几张不同角度的样本。',
+              '远端模式仅用于连接电脑端服务；离线使用请开启“手机本机识别”。',
               style: theme.textTheme.bodySmall,
             ),
           ],
@@ -1361,56 +1044,6 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
             ],
           ),
           const Divider(height: 32),
-          Text('测试版实验功能', style: theme.textTheme.titleMedium),
-          Text('以下能力只用于独立测试版，正式版不包含本地原型学习。', style: theme.textTheme.bodySmall),
-          SwitchListTile(
-            key: const ValueKey('ai-learning-switch'),
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            value: settings.aiTaggingLearningEnabled,
-            onChanged: _running
-                ? null
-                : (value) =>
-                      setState(() => settings.aiTaggingLearningEnabled = value),
-            title: const Text('本地原型学习（自优化）'),
-            subtitle: const Text(
-              '添加角色标签或从已标记图片学习时保存本机特征质心；删错标签时可记为负样本。'
-              '不上传图片，也不改原始 ONNX 权重。',
-            ),
-          ),
-          if (settings.aiTaggingLearningEnabled) ...[
-            Text(
-              _learningLabels.isEmpty
-                  ? '还没有本地学习样本'
-                  : '已学习 ${_learningLabels.length} 个标签 / $learnedSamples 个样本：'
-                        '${_learningLabels.take(4).map((item) => AiTagTranslation.display('${item['label'] ?? ''}', chinese: settings.aiTaggingUseChinese)).join('、')}'
-                        '${_learningLabels.length > 4 ? '…' : ''}',
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                OutlinedButton.icon(
-                  key: const ValueKey('ai-learn-existing'),
-                  onPressed: _running || _learning || !_canUseDeviceLearning
-                      ? null
-                      : _learnFromExistingTags,
-                  icon: const Icon(Icons.school_outlined),
-                  label: const Text('从已标记图片学习'),
-                ),
-                TextButton(
-                  key: const ValueKey('ai-clear-learning'),
-                  onPressed: _running || _learning || _learningLabels.isEmpty
-                      ? null
-                      : _clearLearning,
-                  child: const Text('清除学习数据'),
-                ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
@@ -1554,111 +1187,7 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   }
 }
 
-enum _TagDeleteAction { remove, removeAndTellModel, removeAndDisable }
-
-enum _LookupAction { learnPositive, learnNegative }
-
-class _CharacterLookupDialog extends StatefulWidget {
-  final String tag;
-  final bool canLearn;
-
-  const new({required this.tag, required this.canLearn});
-
-  @override
-  State<_CharacterLookupDialog> createState() => _CharacterLookupDialogState();
-}
-
-class _CharacterLookupDialogState extends State<_CharacterLookupDialog> {
-  late final Future<CharacterLookupResult?> _future;
-
-  @override
-  void initState() {
-    super.initState();
-    _future = CharacterLookupService.lookup(widget.tag);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return AlertDialog(
-      title: const Text('联网搜索角色资料'),
-      content: SizedBox(
-        width: double.maxFinite,
-        child: FutureBuilder<CharacterLookupResult?>(
-          future: _future,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Row(
-                children: [
-                  SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  SizedBox(width: 12),
-                  Expanded(child: Text('正在查询萌娘百科 / THBWiki…')),
-                ],
-              );
-            }
-            final result = snapshot.data;
-            if (result == null) {
-              return const Text(
-                '没有查到公开资料。\n'
-                '已尝试萌娘百科、THBWiki 与中文维基百科；请检查网络，'
-                '或确认角色名后用当前图片保存本地原型样本。',
-              );
-            }
-            return SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    AiTagTranslation.display(
-                      widget.tag,
-                      chinese: settings.aiTaggingUseChinese,
-                    ),
-                    style: theme.textTheme.titleSmall,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '${result.title} · ${result.source}',
-                    style: theme.textTheme.labelMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(result.summary),
-                  const SizedBox(height: 8),
-                  Text(
-                    '只发送角色名查询公开百科；图片和本地标签不会上传。',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
-      ),
-      actions: [
-        if (widget.canLearn)
-          TextButton(
-            onPressed: () =>
-                Navigator.pop(context, _LookupAction.learnNegative),
-            child: const Text('不是此角色（负样本）'),
-          ),
-        if (widget.canLearn)
-          FilledButton(
-            onPressed: () =>
-                Navigator.pop(context, _LookupAction.learnPositive),
-            child: const Text('是此角色（正样本）'),
-          ),
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('关闭'),
-        ),
-      ],
-    );
-  }
-}
+enum _TagDeleteAction { remove, removeAndDisable }
 
 class _TagNameDialog extends StatefulWidget {
   final String title;

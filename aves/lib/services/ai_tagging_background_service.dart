@@ -78,7 +78,6 @@ class AiTaggingBackground {
     required int concurrency,
     required int maxCharacters,
     required bool includeGeneral,
-    required bool learning,
     required Set<String> seriesFilter,
   }) async {
     await ensureRegistered();
@@ -97,7 +96,6 @@ class AiTaggingBackground {
         'concurrency': concurrency,
         'maxCharacters': maxCharacters,
         'includeGeneral': includeGeneral,
-        'learning': learning,
         'seriesFilter': sortedSeries,
       },
     });
@@ -262,10 +260,7 @@ Future<void> aiTaggingBackgroundMain() async {
   WidgetsFlutterBinding.ensureInitialized();
   initPlatformServices();
   await localMediaDb.init();
-  await settings.init(
-    monitorPlatformSettings: false,
-    shouldSanitize: false,
-  );
+  await settings.init(monitorPlatformSettings: false, shouldSanitize: false);
   await appTags.init();
   await appVectors.init();
 
@@ -375,7 +370,6 @@ Future<Map<String, Object?>> _runJob(
       threshold: (options['threshold'] as num?)?.toDouble() ?? 0.35,
       concurrency: (options['concurrency'] as num?)?.toInt() ?? 8,
       maxCharacters: (options['maxCharacters'] as num?)?.toInt() ?? 3,
-      learning: options['learning'] == true,
       seriesFilter: seriesFilter,
       stats: stats,
       manageBackground: false,

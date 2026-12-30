@@ -320,25 +320,7 @@ void main() {
     expect(backgroundStops, 1);
   });
 
-  test('applies learned positives, negatives and source filtering', () {
-    final outcome = OnDeviceWd14Tagger.outcomeFromRaw(20, {
-      'characters': [
-        {'key': 'hakurei_reimu_(touhou)', 'score': 0.93},
-        {'key': 'cirno', 'score': 0.91},
-        {'key': 'hatsune_miku_(vocaloid)', 'score': 0.90},
-      ],
-      'tags': const [],
-      'ratings': const {},
-      'learned': ['角色|Chirizuka Ubame', '角色|Hatsune Miku'],
-      'suppressed': ['角色|Cirno'],
-    });
-    expect(outcome.characters, {
-      'Hakurei Reimu',
-      'Hatsune Miku',
-      'Chirizuka Ubame',
-    });
-    expect(outcome.tags, isNot(contains('角色|Cirno')));
-
+  test('applies source filtering to model character results', () {
     final touhouOnly = OnDeviceWd14Tagger.outcomeFromRaw(
       21,
       {
@@ -348,73 +330,14 @@ void main() {
         ],
         'tags': const [],
         'ratings': const {},
-        'learned': ['角色|Chirizuka Ubame'],
-        'suppressed': const [],
       },
       seriesFilter: {'东方Project'},
     );
-    expect(touhouOnly.characters, {'Hakurei Reimu', 'Chirizuka Ubame'});
+    expect(touhouOnly.characters, {'Hakurei Reimu'});
   });
 
-  test(
-    'batch tagging forwards the learning flag and parses learned results',
-    () async {
-      Map<String, dynamic>? batchArgs;
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
-        call,
-      ) async {
-        switch (call.method) {
-          case 'unload':
-          case 'beginBackground':
-          case 'endBackground':
-            return {'ok': true};
-          case 'load':
-            return {'ok': true, 'tags': 10870, 'backend': 'CPU'};
-          case 'inferBatch':
-            batchArgs = Map<String, dynamic>.from(call.arguments as Map);
-            return {
-              'ok': true,
-              'results': [
-                {
-                  'ok': true,
-                  'fetchMs': 1,
-                  'ms': 2,
-                  'characters': [],
-                  'tags': [],
-                  'ratings': {},
-                  'learned': ['角色|Chirizuka Ubame'],
-                  'suppressed': [],
-                },
-              ],
-            };
-          default:
-            return null;
-        }
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(
-          OnDeviceWd14Tagger.channel,
-          null,
-        ),
-      );
-      await OnDeviceWd14Tagger.unload();
-
-      final outcomes = await OnDeviceWd14Tagger.tag(
-        [_entry(300)],
-        extentDip: 256,
-        threshold: 0.35,
-        learning: true,
-        seriesFilter: {'东方Project'},
-      );
-      expect(batchArgs?['learning'], isTrue);
-      expect(outcomes.single.characters, {'Chirizuka Ubame'});
-    },
-  );
-
-  test('learnExample sends the canonical label and polarity', () async {
-    Map<dynamic, dynamic>? learnArgs;
+  test('batch tagging has no local training payload', () async {
+    Map<String, dynamic>? batchArgs;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
@@ -422,12 +345,28 @@ void main() {
     ) async {
       switch (call.method) {
         case 'unload':
+        case 'beginBackground':
+        case 'endBackground':
           return {'ok': true};
         case 'load':
           return {'ok': true, 'tags': 10870, 'backend': 'CPU'};
-        case 'learnExample':
-          learnArgs = Map<dynamic, dynamic>.from(call.arguments as Map);
-          return {'ok': true, 'positive': 1, 'negative': 0};
+        case 'inferBatch':
+          batchArgs = Map<String, dynamic>.from(call.arguments as Map);
+          return {
+            'ok': true,
+            'results': [
+              {
+                'ok': true,
+                'fetchMs': 1,
+                'ms': 2,
+                'characters': [
+                  {'key': 'chirizuka_ubame', 'score': 0.94},
+                ],
+                'tags': [],
+                'ratings': {},
+              },
+            ],
+          };
         default:
           return null;
       }
@@ -438,15 +377,14 @@ void main() {
     );
     await OnDeviceWd14Tagger.unload();
 
-    final result = await OnDeviceWd14Tagger.learnExample(
-      _entry(301),
-      '角色|Chirizuka Ubame',
-      positive: true,
+    final outcomes = await OnDeviceWd14Tagger.tag(
+      [_entry(300)],
+      extentDip: 256,
+      threshold: 0.35,
+      seriesFilter: {'东方Project'},
     );
-    expect(result['positive'], 1);
-    expect(learnArgs?['label'], '角色|Chirizuka Ubame');
-    expect(learnArgs?['positive'], isTrue);
-    expect((learnArgs?['entry'] as Map)['targetPixels'], 256);
+    expect(batchArgs!.containsKey('learning'), isFalse);
+    expect(outcomes.single.characters, {'Chirizuka Ubame'});
   });
 
   test('foreground-service session is idempotent and ends once', () async {

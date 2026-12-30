@@ -1,16 +1,16 @@
-/// Character additions bundled with the experimental lab build.
+/// Characters bundled in addition to the base WD14 character table.
 ///
-/// The shipped WD14 label table does not know every recent Touhou character,
-/// and its Chinese name table is missing several older ones. Keeping these
-/// entries here lets the test build present them in Chinese and lets the
-/// local prototype learner publish them as normal `角色|English Name` tags.
-typedef ExperimentalCharacter = ({
+/// The base label table does not contain every recent Touhou character. These
+/// entries keep their Chinese names and source groups available to the UI,
+/// while the extended on-device model recognises the nine characters that are
+/// not present in the original WD14 output vocabulary.
+typedef AiExtraCharacter = ({
   String english,
   String chinese,
   List<String> series,
 });
 
-const List<ExperimentalCharacter> aiExperimentalCharacters = [
+const List<AiExtraCharacter> aiExtraCharacters = [
   // Touhou 18: Unconnected Marketeers (虹龙洞).
   (english: 'Goutokuji Mike', chinese: '豪德寺三花', series: ['东方Project']),
   (english: 'Yamashiro Takane', chinese: '山城高岭', series: ['东方Project']),
@@ -29,22 +29,22 @@ const List<ExperimentalCharacter> aiExperimentalCharacters = [
   (english: 'Watari Nina', chinese: '渡里妮娜', series: ['东方Project']),
 ];
 
-final Map<String, String> aiExperimentalCharacterTagZh = {
-  for (final character in aiExperimentalCharacters)
+final Map<String, String> aiExtraCharacterTagZh = {
+  for (final character in aiExtraCharacters)
     character.english: character.chinese,
 };
 
-final Map<String, String> aiExperimentalCharacterTagEnglish = {
-  for (final character in aiExperimentalCharacters)
+final Map<String, String> aiExtraCharacterTagEnglish = {
+  for (final character in aiExtraCharacters)
     character.chinese: character.english,
 };
 
-final Map<String, List<String>> aiExperimentalCharacterSeries = {
-  for (final character in aiExperimentalCharacters)
+final Map<String, List<String>> aiExtraCharacterSeries = {
+  for (final character in aiExtraCharacters)
     character.english: character.series,
 };
 
-/// Broad source groups offered by the experimental character filter.
+/// Broad source groups offered by the character filter.
 const List<String> aiCharacterSeriesOptions = [
   '东方Project',
   '原神',

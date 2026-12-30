@@ -1,5 +1,5 @@
 import 'package:aves/model/ai_character_series.g.dart';
-import 'package:aves/model/ai_experimental_tags.dart';
+import 'package:aves/model/ai_character_additions.dart';
 import 'package:aves/model/ai_tag_zh.g.dart';
 
 /// Localized presentation for the character labels stored in `appTags`.
@@ -22,8 +22,8 @@ class AiTagTranslation {
   /// Keep both the recognition result and stored tags under one canonical name.
   static const _characterAliases = {'tanned cirno': 'Cirno'};
 
-  /// Experimental build: characters the user chose to permanently block.
-  /// They are removed from the library and dropped again on every write.
+  /// Characters or tags the user chose to permanently block. They are removed
+  /// from the library and dropped again on every write.
   static Set<String> _disabledTags = <String>{};
 
   static const seriesOther = '其他';
@@ -110,17 +110,16 @@ class AiTagTranslation {
     return parts != null && parts.root == characterRoot;
   }
 
-  /// Whether the shipped WD14 tables or the test build's bundled catalogue
-  /// know this character. The extended test model now contains nine of the
-  /// recent Touhou characters directly, so they no longer need a learned
-  /// prototype before being treated as known.
+  /// Whether the shipped WD14 tables or the bundled character catalogue know
+  /// this character. The extended model contains nine recent Touhou characters
+  /// directly, so they do not depend on any external lookup.
   static bool isKnownCharacter(String tag) {
     final label = characterLabelOf(tag);
     if (label == null) return false;
     return aiCharacterTagZh.containsKey(label) ||
         aiCharacterSeries.containsKey(label) ||
-        aiExperimentalCharacterTagZh.containsKey(label) ||
-        aiExperimentalCharacterSeries.containsKey(label);
+        aiExtraCharacterTagZh.containsKey(label) ||
+        aiExtraCharacterSeries.containsKey(label);
   }
 
   /// Broad source groups of a character tag. Non-character tags return an
@@ -129,14 +128,14 @@ class AiTagTranslation {
     final label = characterLabelOf(tag);
     if (label == null) return const {};
     final groups = <String>{
-      ...?aiExperimentalCharacterSeries[label],
+      ...?aiExtraCharacterSeries[label],
       ...?aiCharacterSeries[label],
     };
     return groups.isEmpty ? const {seriesOther} : groups;
   }
 
-  /// Applies the experimental source-group filter. Only character tags are
-  /// restricted; general tags and an empty filter pass through unchanged.
+  /// Applies the source-group filter. Only character tags are restricted;
+  /// general tags and an empty filter pass through unchanged.
   static bool matchesSeriesFilter(String tag, Iterable<String> filter) {
     final selected = filter.toSet();
     if (selected.isEmpty || !isCharacterTag(tag)) return true;
@@ -189,20 +188,20 @@ class AiTagTranslation {
   /// Canonical WD14 names drop that suffix, but translating the stored value
   /// with a base-name fallback still gives the expected Chinese display name.
   static String? _lookupChinese(String leaf) {
-    final exact = aiCharacterTagZh[leaf] ?? aiExperimentalCharacterTagZh[leaf];
+    final exact = aiCharacterTagZh[leaf] ?? aiExtraCharacterTagZh[leaf];
     if (exact != null) return exact;
     final base = _withoutVariantSuffix(leaf);
     if (base == leaf) return null;
-    return aiCharacterTagZh[base] ?? aiExperimentalCharacterTagZh[base];
+    return aiCharacterTagZh[base] ?? aiExtraCharacterTagZh[base];
   }
 
   static String _canonicalEnglish(String leaf) {
     final base = _withoutVariantSuffix(leaf);
     final mapped =
         aiCharacterTagEnglish[leaf] ??
-        aiExperimentalCharacterTagEnglish[leaf] ??
+        aiExtraCharacterTagEnglish[leaf] ??
         aiCharacterTagEnglish[base] ??
-        aiExperimentalCharacterTagEnglish[base] ??
+        aiExtraCharacterTagEnglish[base] ??
         base;
     return _characterAliases[_normalizedKey(mapped)] ?? mapped;
   }

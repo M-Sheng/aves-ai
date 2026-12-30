@@ -226,7 +226,6 @@ class SettingKeys {
   static const aiTaggingIncludeGeneralKey = 'ai_tagging_include_general';
   static const aiTaggingUseChineseKey = 'ai_tagging_use_chinese';
   static const aiTaggingUseOnDeviceKey = 'ai_tagging_use_on_device';
-  static const aiTaggingLearningEnabledKey = 'ai_tagging_learning_enabled';
   static const aiTaggingDisabledTagsKey = 'ai_tagging_disabled_tags';
   static const aiTaggingSeriesFilterKey = 'ai_tagging_series_filter';
 

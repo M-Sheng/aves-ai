@@ -71,14 +71,6 @@ mixin AiTaggingSettings on SettingsAccess {
   set aiTaggingUseOnDevice(bool newValue) =>
       set(SettingKeys.aiTaggingUseOnDeviceKey, newValue);
 
-  /// Experimental test build: learn extra character labels from examples
-  /// already in the library and suppress labels the user marked as wrong.
-  bool get aiTaggingLearningEnabled =>
-      getBool(SettingKeys.aiTaggingLearningEnabledKey) ?? true;
-
-  set aiTaggingLearningEnabled(bool newValue) =>
-      set(SettingKeys.aiTaggingLearningEnabledKey, newValue);
-
   /// Character tags the user permanently blocked. They are removed from the
   /// library, skipped by suggestions and never published by tagging again.
   List<String> get aiTaggingDisabledTags =>

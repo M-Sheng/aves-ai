@@ -25,9 +25,9 @@ SOURCE = ROOT / "src" / "albumcat" / "data" / "tag_zh.json"
 OUTPUT = ROOT / "aves" / "lib" / "model" / "ai_tag_zh.g.dart"
 OUTPUT_SERIES = ROOT / "aves" / "lib" / "model" / "ai_character_series.g.dart"
 
-# Broad source groups used by the experimental build's character filter. The
-# raw `s` field has many spelling variants (`Fate/stay_night`, `Fate/Extra`...),
-# so fold them into categories a user can reasonably pick.
+# Broad source groups used by the app's character filter. The raw `s` field has
+# many spelling variants (`Fate/stay_night`, `Fate/Extra`...), so fold them into
+# categories a user can reasonably pick.
 SERIES_GROUPS = (
     ("东方Project", ("东方", "touhou")),
     ("原神", ("原神", "genshin")),

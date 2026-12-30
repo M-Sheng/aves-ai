@@ -70,44 +70,6 @@ void main() {
     );
   }
 
-  void mockWd14Learning({
-    required void Function(Map<dynamic, dynamic> args) onLearn,
-  }) {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (
-      call,
-    ) async {
-      switch (call.method) {
-        case 'status':
-          return {
-            'installed': true,
-            'loaded': false,
-            'dir': '/tmp/wd14',
-            'model': OnDeviceWd14Tagger.modelFile,
-            'tags': OnDeviceWd14Tagger.tagsFile,
-          };
-        case 'load':
-          return {'ok': true, 'tags': 10870, 'backend': 'CPU'};
-        case 'unload':
-        case 'beginBackground':
-        case 'endBackground':
-          return {'ok': true};
-        case 'learningStatus':
-          return {'ok': true, 'labels': []};
-        case 'learnExample':
-          onLearn(Map<dynamic, dynamic>.from(call.arguments as Map));
-          return {'ok': true, 'positive': 1, 'negative': 0};
-        default:
-          return null;
-      }
-    });
-    addTearDown(() async {
-      await OnDeviceWd14Tagger.unload();
-      messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, null);
-    });
-  }
-
   testWidgets('opening AI tagging does not load the installed model', (
     tester,
   ) async {
@@ -290,13 +252,11 @@ void main() {
     );
   });
 
-  testWidgets('deleting a wrong tag can teach the model a negative example', (
+  testWidgets('deleting a tag exposes no local training option', (
     tester,
   ) async {
-    final learnCalls = <Map<dynamic, dynamic>>[];
-    mockWd14Learning(onLearn: learnCalls.add);
+    mockWd14(installed: true, onLoad: () {});
     settings.aiTaggingUseOnDevice = true;
-    settings.aiTaggingLearningEnabled = true;
     settings.aiTaggingUseChinese = true;
     settings.aiTaggingSeriesFilter = const [];
     settings.aiTaggingDisabledTags = const [];
@@ -321,22 +281,19 @@ void main() {
     await tester.pump();
     await tester.tap(find.byTooltip('删除标签'));
     await tester.pumpAndSettle();
-    expect(find.text('删除并告诉模型不是这个角色'), findsOneWidget);
-    await tester.tap(find.text('删除并告诉模型不是这个角色'));
+    expect(find.text('删除并告诉模型不是这个角色'), findsNothing);
+    expect(find.text('删除并永久禁用此标签'), findsOneWidget);
+    await tester.tap(find.text('仅删除这个标签'));
     await tester.pumpAndSettle();
 
     expect(appTags.tagsOf(1), isEmpty);
-    expect(learnCalls, hasLength(1));
-    expect(learnCalls.single['label'], '角色|Cirno');
-    expect(learnCalls.single['positive'], isFalse);
   });
 
   testWidgets('deleting a tag can permanently disable it for all images', (
     tester,
   ) async {
-    mockWd14Learning(onLearn: (_) {});
+    mockWd14(installed: true, onLoad: () {});
     settings.aiTaggingUseOnDevice = true;
-    settings.aiTaggingLearningEnabled = true;
     settings.aiTaggingUseChinese = true;
     settings.aiTaggingSeriesFilter = const [];
     settings.aiTaggingDisabledTags = const [];
@@ -375,52 +332,6 @@ void main() {
     expect(appTags.tagsOf(2), isEmpty);
     expect(settings.aiTaggingDisabledTags, ['角色|Cirno']);
     expect(AiTagTranslation.disabledTags, {'角色|Cirno'});
-  });
-
-  testWidgets('adding an unknown character offers prototype learning', (
-    tester,
-  ) async {
-    final learnCalls = <Map<dynamic, dynamic>>[];
-    mockWd14Learning(onLearn: learnCalls.add);
-    settings.aiTaggingUseOnDevice = true;
-    settings.aiTaggingLearningEnabled = true;
-    settings.aiTaggingUseChinese = true;
-    settings.aiTaggingSeriesFilter = const [];
-    settings.aiTaggingDisabledTags = const [];
-    AiTagTranslation.setDisabledTags(const []);
-    await appTags.clear();
-    addTearDown(() async {
-      settings.aiTaggingDisabledTags = const [];
-      AiTagTranslation.setDisabledTags(const []);
-      await appTags.clear();
-    });
-
-    await tester.pumpWidget(
-      ChangeNotifierProvider<Settings>.value(
-        value: settings,
-        child: MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
-      ),
-    );
-    await tester.pump();
-    await tester.scrollUntilVisible(
-      find.text('给这张图片添加标签'),
-      500,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    await tester.tap(find.text('给这张图片添加标签'));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextFormField), '角色|尘塚姥芽');
-    await tester.tap(find.text('保存'));
-    await tester.pumpAndSettle();
-
-    expect(appTags.tagsOf(1), {'角色|Chirizuka Ubame'});
-    expect(find.text('保存并学习'), findsOneWidget);
-    await tester.tap(find.text('保存并学习'));
-    await tester.pumpAndSettle();
-    expect(learnCalls, hasLength(1));
-    expect(learnCalls.single['label'], '角色|Chirizuka Ubame');
-    expect(learnCalls.single['positive'], isTrue);
   });
 
   testWidgets('source group filter chips toggle the stored selection', (
@@ -462,7 +373,7 @@ void main() {
       call,
     ) async {
       final method = call.method;
-      if (method != 'learningStatus') events.add(method);
+      events.add(method);
       switch (method) {
         case 'dir':
           return tempDir.path;
@@ -474,8 +385,6 @@ void main() {
             'model': OnDeviceWd14Tagger.modelFile,
             'tags': OnDeviceWd14Tagger.tagsFile,
           };
-        case 'learningStatus':
-          return {'ok': true, 'labels': []};
         case 'registerBackgroundCallback':
           return {'ok': true};
         case 'startBackgroundTagging':
@@ -510,7 +419,6 @@ void main() {
       if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
     });
     settings.aiTaggingUseOnDevice = true;
-    settings.aiTaggingLearningEnabled = false;
     settings.aiTaggingSeriesFilter = const [];
     await appTags.clear();
     await OnDeviceWd14Tagger.unload();
@@ -548,62 +456,11 @@ void main() {
     final jobSettings = job['settings'] as Map<String, dynamic>;
     expect(jobSettings['concurrency'], settings.aiTaggingConcurrency);
     expect(jobSettings['maxCharacters'], settings.aiTaggingMaxCharacters);
+    expect(jobSettings.containsKey('learning'), isFalse);
     final startButton = tester.widget<OutlinedButton>(
       find.widgetWithText(OutlinedButton, '开始本地打标签'),
     );
     expect(startButton.onPressed, isNotNull);
-    expect(OnDeviceWd14Tagger.isLoaded, isFalse);
-  });
-
-  testWidgets('learns prototypes from already tagged library images', (
-    tester,
-  ) async {
-    final learnCalls = <Map<dynamic, dynamic>>[];
-    mockWd14Learning(onLearn: learnCalls.add);
-    settings.aiTaggingUseOnDevice = true;
-    settings.aiTaggingLearningEnabled = true;
-    settings.aiTaggingUseChinese = true;
-    settings.aiTaggingSeriesFilter = const [];
-    settings.aiTaggingDisabledTags = const [];
-    AiTagTranslation.setDisabledTags(const []);
-    await appTags.clear();
-    await appTags.setTags(1, {'角色|Chirizuka Ubame'});
-    addTearDown(() async {
-      settings.aiTaggingDisabledTags = const [];
-      AiTagTranslation.setDisabledTags(const []);
-      await appTags.clear();
-    });
-
-    await tester.pumpWidget(
-      ChangeNotifierProvider<Settings>.value(
-        value: settings,
-        child: MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final learnButton = find.byKey(const ValueKey('ai-learn-existing'));
-    await tester.scrollUntilVisible(
-      learnButton,
-      500,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    await tester.tap(learnButton);
-    await tester.pumpAndSettle();
-    expect(find.text('开始学习'), findsOneWidget);
-    await tester.tap(find.text('开始学习'));
-    await tester.pumpAndSettle();
-
-    expect(learnCalls, hasLength(1));
-    expect(learnCalls.single['label'], '角色|Chirizuka Ubame');
-    expect(learnCalls.single['positive'], isTrue);
-    await tester.scrollUntilVisible(
-      find.textContaining('图库角色学习完成'),
-      500,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    expect(find.textContaining('图库角色学习完成'), findsOneWidget);
     expect(OnDeviceWd14Tagger.isLoaded, isFalse);
   });
 }
