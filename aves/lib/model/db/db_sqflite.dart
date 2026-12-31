@@ -48,12 +48,7 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
 
   @override
   Future<void> init() async {
-    _db = await openDatabase(
-      await path,
-      onCreate: (db, version) => SqfliteLocalMediaDbSchema.createLatestVersion(db),
-      onUpgrade: LocalMediaDbUpgrader.upgradeDb,
-      version: 18,
-    );
+    _db = await openDatabase(await path, onCreate: (db, version) => SqfliteLocalMediaDbSchema.createLatestVersion(db), onUpgrade: LocalMediaDbUpgrader.upgradeDb, version: 18);
 
     final maxIdRows = await _db.rawQuery('SELECT MAX(id) AS maxId FROM $entryTable');
     _lastId = (maxIdRows.firstOrNull?['maxId'] as int?) ?? 0;
@@ -200,23 +195,51 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
     await batch.commit(noResult: true);
   }
 
+  @override
+  Future<void> updateEntries(Set<AvesEntry> entries) async {
+    if (entries.isEmpty) return;
+    final stopwatch = Stopwatch()..start();
+    final list = entries.toList(growable: false);
+    const sliceMaxCount = 500;
+
+    // One transaction keeps the entry, catalog, address and trash tables
+    // consistent even if Android kills the process in the middle of a large
+    // batch (for example after moving hundreds of photos to an album).
+    await _db.transaction((txn) async {
+      for (var offset = 0; offset < list.length; offset += sliceMaxCount) {
+        final end = (offset + sliceMaxCount).clamp(0, list.length);
+        final batch = txn.batch();
+        for (var i = offset; i < end; i++) {
+          final entry = list[i];
+          final id = entry.id;
+          final whereArgs = [id];
+
+          batch.delete(entryTable, where: 'id = ?', whereArgs: whereArgs);
+          _batchInsertEntry(batch, entry);
+
+          batch.delete(dateTakenTable, where: 'id = ?', whereArgs: whereArgs);
+          batch.delete(metadataTable, where: 'id = ?', whereArgs: whereArgs);
+          _batchInsertMetadata(batch, entry.catalogMetadata);
+
+          batch.delete(addressTable, where: 'id = ?', whereArgs: whereArgs);
+          _batchInsertAddress(batch, entry.addressDetails);
+
+          batch.delete(trashTable, where: 'id = ?', whereArgs: whereArgs);
+          _batchInsertTrashDetails(batch, entry.trashDetails);
+        }
+        await batch.commit(noResult: true);
+      }
+    });
+    debugPrint('$runtimeType updateEntries complete in ${stopwatch.elapsed.inMilliseconds}ms for ${entries.length} entries');
+  }
+
   void _batchInsertEntry(Batch batch, AvesEntry entry) {
-    batch.insert(
-      entryTable,
-      entry.toDatabaseMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    batch.insert(entryTable, entry.toDatabaseMap(), conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   @override
   Future<Set<AvesEntry>> searchLiveEntries(String query, {int? limit}) async {
-    final rows = await _db.query(
-      entryTable,
-      where: '(title LIKE ? OR path LIKE ?) AND trashed = ?',
-      whereArgs: ['%$query%', '%$query%', 0],
-      orderBy: 'sourceDateTakenMillis DESC',
-      limit: limit,
-    );
+    final rows = await _db.query(entryTable, where: '(title LIKE ? OR path LIKE ?) AND trashed = ?', whereArgs: ['%$query%', '%$query%', 0], orderBy: 'sourceDateTakenMillis DESC', limit: limit);
     return rows.map(AvesEntry.fromMap).toSet();
   }
 
@@ -308,20 +331,9 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
   void _batchInsertMetadata(Batch batch, CatalogMetadata? metadata) {
     if (metadata == null) return;
     if (metadata.dateMillis != 0) {
-      batch.insert(
-        dateTakenTable,
-        {
-          'id': metadata.id,
-          'dateMillis': metadata.dateMillis,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      batch.insert(dateTakenTable, {'id': metadata.id, 'dateMillis': metadata.dateMillis}, conflictAlgorithm: ConflictAlgorithm.replace);
     }
-    batch.insert(
-      metadataTable,
-      metadata.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    batch.insert(metadataTable, metadata.toDbMap(), conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   // address
@@ -365,11 +377,7 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
 
   void _batchInsertAddress(Batch batch, AddressDetails? address) {
     if (address == null) return;
-    batch.insert(
-      addressTable,
-      address.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    batch.insert(addressTable, address.toDbMap(), conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   // vaults
@@ -407,11 +415,7 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
   }
 
   void _batchInsertVault(Batch batch, VaultDetails row) {
-    batch.insert(
-      vaultTable,
-      row.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    batch.insert(vaultTable, row.toDbMap(), conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   @override
@@ -452,11 +456,7 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
 
   void _batchInsertTrashDetails(Batch batch, TrashDetails? details) {
     if (details == null) return;
-    batch.insert(
-      trashTable,
-      details.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    batch.insert(trashTable, details.toDbMap(), conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   // favourites
@@ -494,11 +494,7 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
   }
 
   void _batchInsertFavourite(Batch batch, FavouriteRow row) {
-    batch.insert(
-      favouriteTable,
-      row.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    batch.insert(favouriteTable, row.toDbMap(), conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   @override
@@ -544,14 +540,7 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
   Future<void> saveAppTags(Map<int, String> rows) async {
     if (rows.isEmpty) return;
     final batch = _db.batch();
-    rows.forEach((id, tags) => batch.insert(
-      appTagTable,
-      {
-        'id': id,
-        'tags': tags,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    ));
+    rows.forEach((id, tags) => batch.insert(appTagTable, {'id': id, 'tags': tags}, conflictAlgorithm: ConflictAlgorithm.replace));
     await batch.commit(noResult: true);
   }
 
@@ -585,13 +574,10 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
       final model = row['model'] as String?;
       final dim = row['dim'] as int?;
       final vector = row['vector'] as String?;
-      if (id == null || model == null || dim == null || vector == null) continue;
-      result[id] = AppVector(
-        model: model,
-        dim: dim,
-        data: vector,
-        updated: (row['updated'] as int?) ?? 0,
-      );
+      if (id == null || model == null || dim == null || vector == null) {
+        continue;
+      }
+      result[id] = AppVector(model: model, dim: dim, data: vector, updated: (row['updated'] as int?) ?? 0);
     }
     return result;
   }
@@ -600,17 +586,7 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
   Future<void> saveAppVectors(Map<int, AppVector> rows) async {
     if (rows.isEmpty) return;
     final batch = _db.batch();
-    rows.forEach((id, vector) => batch.insert(
-          appVectorTable,
-          {
-            'id': id,
-            'model': vector.model,
-            'dim': vector.dim,
-            'vector': vector.data,
-            'updated': vector.updated,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        ));
+    rows.forEach((id, vector) => batch.insert(appVectorTable, {'id': id, 'model': vector.model, 'dim': vector.dim, 'vector': vector.data, 'updated': vector.updated}, conflictAlgorithm: ConflictAlgorithm.replace));
     await batch.commit(noResult: true);
   }
 
@@ -664,11 +640,7 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
   }
 
   void _batchInsertCover(Batch batch, CoverRow row) {
-    batch.insert(
-      coverTable,
-      row.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    batch.insert(coverTable, row.toDbMap(), conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   @override
@@ -746,11 +718,7 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
   }
 
   void _batchInsertDynamicAlbum(Batch batch, DynamicAlbumRow row) {
-    batch.insert(
-      dynamicAlbumTable,
-      row.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    batch.insert(dynamicAlbumTable, row.toDbMap(), conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   @override
@@ -805,11 +773,7 @@ class SqfliteLocalMediaDb implements LocalMediaDb {
   }
 
   void _batchInsertVideoPlayback(Batch batch, VideoPlaybackRow row) {
-    batch.insert(
-      videoPlaybackTable,
-      row.toDbMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    batch.insert(videoPlaybackTable, row.toDbMap(), conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   @override

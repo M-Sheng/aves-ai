@@ -79,11 +79,7 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
 
   new() {
     if (kFlutterMemoryAllocationsEnabled) {
-      LeakTracking.dispatchObjectCreated(
-        library: 'aves',
-        className: '$CollectionSource',
-        object: this,
-      );
+      LeakTracking.dispatchObjectCreated(library: 'aves', className: '$CollectionSource', object: this);
     }
     settings.updateStream.where((event) => event.key == SettingKeys.localeKey).listen((_) => invalidateStoredAlbumDisplayNames());
     settings.updateStream.where((event) => event.key == SettingKeys.hiddenFiltersKey).listen((event) {
@@ -119,9 +115,10 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
   AvesEntry? getEntryById(int id) => _entriesById[id];
 
   final Map<int, AvesEntry> _entriesById = {};
+  Set<AvesEntry>? _allEntries;
 
   @override
-  Set<AvesEntry> get allEntries => Set.unmodifiable(_entriesById.values);
+  Set<AvesEntry> get allEntries => _allEntries ??= Set.unmodifiable(_entriesById.values);
 
   Set<AvesEntry>? _visibleEntries, _trashedEntries;
 
@@ -152,16 +149,10 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
     _savedDates = Map.unmodifiable(await localMediaDb.loadDates());
   }
 
-  Set<CollectionFilter> _getAppHiddenFilters() => {
-    ...settings.hiddenFilters,
-    ...vaults.vaultDirectories.where(vaults.isLocked).map((v) => StoredAlbumFilter(v, null)),
-  };
+  Set<CollectionFilter> _getAppHiddenFilters() => {...settings.hiddenFilters, ...vaults.vaultDirectories.where(vaults.isLocked).map((v) => StoredAlbumFilter(v, null))};
 
   Iterable<AvesEntry> _applyHiddenFilters(Iterable<AvesEntry> entries) {
-    final hiddenFilters = {
-      TrashFilter.instance,
-      ..._getAppHiddenFilters(),
-    };
+    final hiddenFilters = {TrashFilter.instance, ..._getAppHiddenFilters()};
     return entries.where((entry) => !hiddenFilters.any((filter) => filter.test(entry)));
   }
 
@@ -198,6 +189,9 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
   void _disposeEntries(bool Function(int id, AvesEntry entry) test) {
     final todoEntries = _entriesById.entries.where((kv) => test(kv.key, kv.value)).toSet();
     todoEntries.forEach((kv) => _entriesById.remove(kv.key)?.dispose());
+    if (todoEntries.isNotEmpty) {
+      _allEntries = null;
+    }
   }
 
   void _disposeAllEntries() => _disposeEntries((_, _) => true);
@@ -214,6 +208,7 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
     _disposeEntries((id, _) => newIds.contains(id));
 
     _entriesById.addAll(newEntriesById);
+    _allEntries = null;
     _invalidate(entries: entries, notify: notify);
 
     addDirectories(albums: _applyHiddenFilters(entries).map((entry) => entry.directory).toSet(), notify: notify);
@@ -253,7 +248,7 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
     // caller should take care of updating these at the right time
   }
 
-  Future<void> _moveEntry(AvesEntry entry, Map newFields, {required bool persist}) async {
+  void _applyEntryFields(AvesEntry entry, Map newFields) {
     newFields.keys.forEach((key) {
       final newValue = newFields[key];
       switch (key) {
@@ -270,13 +265,7 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
         case EntryFields.trashed:
           final trashed = newValue as bool;
           entry.trashed = trashed;
-          entry.trashDetails = trashed
-              ? TrashDetails(
-                  id: entry.id,
-                  path: newFields[EntryFields.trashPath] as String,
-                  dateMillis: DateTime.now().millisecondsSinceEpoch,
-                )
-              : null;
+          entry.trashDetails = trashed ? TrashDetails(id: entry.id, path: newFields[EntryFields.trashPath] as String, dateMillis: DateTime.now().millisecondsSinceEpoch) : null;
         case EntryFields.uri:
           entry.uri = newValue as String;
         case EntryFields.origin:
@@ -292,14 +281,30 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
         debugPrint('failed to update uri from unknown trash path for uri=${entry.uri}');
       }
     }
+  }
 
-    if (persist) {
+  Future<void> _persistEntries(Set<AvesEntry> entries) async {
+    if (entries.isEmpty) return;
+    for (final entry in entries) {
       await covers.moveEntry(entry);
-      final id = entry.id;
-      await localMediaDb.updateEntry(id, entry);
-      await localMediaDb.updateCatalogMetadata(id, entry.catalogMetadata);
-      await localMediaDb.updateAddress(id, entry.addressDetails);
-      await localMediaDb.updateTrash(id, entry.trashDetails);
+    }
+    await localMediaDb.updateEntries(entries);
+  }
+
+  /// Lets subclasses skip MediaStore notifications caused by our own file operations.
+  void ignoreMediaStoreChanges(Set<String> uris) {}
+
+  void _ignoreMediaStoreChangesForOps(Set<MoveOpEvent> movedOps) {
+    final uris = <String>{};
+    for (final op in movedOps) {
+      uris.add(op.uri);
+      final newUri = op.newFields[EntryFields.uri];
+      if (newUri is String) {
+        uris.add(newUri);
+      }
+    }
+    if (uris.isNotEmpty) {
+      ignoreMediaStoreChanges(uris);
     }
   }
 
@@ -315,20 +320,10 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
     }
 
     final existingCover = covers.of(oldFilter);
-    await covers.set(
-      filter: newFilter,
-      entryId: existingCover?.entryId,
-      packageName: existingCover?.packageName,
-      color: existingCover?.color,
-    );
+    await covers.set(filter: newFilter, entryId: existingCover?.entryId, packageName: existingCover?.packageName, color: existingCover?.color);
 
     renameNewAlbum(sourceAlbum, destinationAlbum);
-    await updateAfterMove(
-      todoEntries: entries,
-      moveType: MoveType.move,
-      destinationAlbums: {destinationAlbum},
-      movedOps: movedOps,
-    );
+    await updateAfterMove(todoEntries: entries, moveType: MoveType.move, destinationAlbums: {destinationAlbum}, movedOps: movedOps);
 
     // update bookmark
     final albumBookmarks = settings.drawerAlbumBookmarks;
@@ -359,22 +354,29 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
     }
   }
 
-  Future<void> updateAfterMove({
-    required Set<AvesEntry> todoEntries,
-    required MoveType moveType,
-    required Set<String> destinationAlbums,
-    required Set<MoveOpEvent> movedOps,
-  }) async {
+  Future<void> updateAfterMove({required Set<AvesEntry> todoEntries, required MoveType moveType, required Set<String> destinationAlbums, required Set<MoveOpEvent> movedOps}) async {
     if (movedOps.isEmpty) return;
 
-    final replacedUris = movedOps
-        .map((movedOp) => movedOp.newFields[EntryFields.path] as String?)
-        .map((targetPath) {
-          final existingEntry = allEntries.firstWhereOrNull((entry) => entry.path == targetPath && !entry.trashed);
-          return existingEntry?.uri;
-        })
-        .nonNulls
-        .toSet();
+    final entriesByUri = <String, AvesEntry>{};
+    final liveEntryByPath = <String, AvesEntry>{};
+    for (final entry in todoEntries) {
+      entriesByUri[entry.uri] = entry;
+    }
+    for (final entry in allEntries) {
+      final path = entry.path;
+      if (!entry.trashed && path != null) {
+        liveEntryByPath.putIfAbsent(path, () => entry);
+      }
+    }
+
+    final replacedUris = <String>{};
+    for (final movedOp in movedOps) {
+      final targetPath = movedOp.newFields[EntryFields.path] as String?;
+      final existingEntry = targetPath != null ? liveEntryByPath[targetPath] : null;
+      if (existingEntry != null) {
+        replacedUris.add(existingEntry.uri);
+      }
+    }
     await removeEntries(replacedUris, includeTrash: false);
 
     final fromAlbums = <String?>{};
@@ -384,7 +386,7 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
       movedOps.forEach((movedOp) {
         final sourceUri = movedOp.uri;
         final newFields = movedOp.newFields;
-        final sourceEntry = todoEntries.firstWhereOrNull((entry) => entry.uri == sourceUri);
+        final sourceEntry = entriesByUri[sourceUri];
         if (sourceEntry != null) {
           fromAlbums.add(sourceEntry.directory);
           movedEntries.add(
@@ -408,11 +410,12 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
       await localMediaDb.saveCatalogMetadata(movedEntries.map((entry) => entry.catalogMetadata).nonNulls.toSet());
       await localMediaDb.saveAddresses(movedEntries.map((entry) => entry.addressDetails).nonNulls.toSet());
     } else {
-      await Future.forEach<MoveOpEvent>(movedOps, (movedOp) async {
+      final entriesToPersist = <AvesEntry>{};
+      for (final movedOp in movedOps) {
         final newFields = movedOp.newFields;
         if (newFields.isNotEmpty) {
           final sourceUri = movedOp.uri;
-          final entry = todoEntries.firstWhereOrNull((entry) => entry.uri == sourceUri);
+          final entry = entriesByUri[sourceUri];
           if (entry != null) {
             if (moveType == MoveType.fromBin) {
               newFields[EntryFields.trashed] = false;
@@ -420,11 +423,14 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
               fromAlbums.add(entry.directory);
             }
             movedEntries.add(entry);
-            await _moveEntry(entry, newFields, persist: true);
+            _applyEntryFields(entry, newFields);
+            entriesToPersist.add(entry);
           }
         }
-      });
+      }
+      await _persistEntries(entriesToPersist);
     }
+    _ignoreMediaStoreChangesForOps(movedOps);
 
     switch (moveType) {
       case .copy:
@@ -442,25 +448,30 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
     eventBus.fire(EntryMovedEvent(moveType, movedEntries));
   }
 
-  Future<void> updateAfterRename({
-    required Set<AvesEntry> todoEntries,
-    required Set<MoveOpEvent> movedOps,
-    required bool persist,
-  }) async {
+  Future<void> updateAfterRename({required Set<AvesEntry> todoEntries, required Set<MoveOpEvent> movedOps, required bool persist}) async {
     if (movedOps.isEmpty) return;
 
     final movedEntries = <AvesEntry>{};
-    await Future.forEach<MoveOpEvent>(movedOps, (movedOp) async {
+    final entriesToPersist = <AvesEntry>{};
+    final entriesByUri = Map.fromEntries(todoEntries.map((entry) => MapEntry(entry.uri, entry)));
+    for (final movedOp in movedOps) {
       final newFields = movedOp.newFields;
       if (newFields.isNotEmpty) {
         final sourceUri = movedOp.uri;
-        final entry = todoEntries.firstWhereOrNull((entry) => entry.uri == sourceUri);
+        final entry = entriesByUri[sourceUri];
         if (entry != null) {
           movedEntries.add(entry);
-          await _moveEntry(entry, newFields, persist: persist);
+          _applyEntryFields(entry, newFields);
+          if (persist) {
+            entriesToPersist.add(entry);
+          }
         }
       }
-    });
+    }
+    if (persist) {
+      await _persistEntries(entriesToPersist);
+    }
+    _ignoreMediaStoreChangesForOps(movedOps);
 
     eventBus.fire(EntryMovedEvent(MoveType.move, movedEntries));
   }
@@ -469,11 +480,7 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
 
   SourceScope get targetScope;
 
-  Future<void> init({
-    required SourceScope scope,
-    AnalysisController? analysisController,
-    bool loadTopEntriesFirst = false,
-  });
+  Future<void> init({required SourceScope scope, AnalysisController? analysisController, bool loadTopEntriesFirst = false});
 
   Future<void> checkForChanges();
 
@@ -541,10 +548,7 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
         switch (lifecycleState) {
           case .resumed:
           case .inactive:
-            await AnalysisService.startService(
-              force: force,
-              entryIds: entries?.map((entry) => entry.id).toList(),
-            );
+            await AnalysisService.startService(force: force, entryIds: entries?.map((entry) => entry.id).toList());
           default:
             unawaited(reportService.log('analysis service not started because app is in state=$lifecycleState'));
         }
@@ -578,11 +582,7 @@ abstract class CollectionSource with SourceBase, AlbumMixin, CountryMixin, Place
   @override
   FilterSummary computeFilterSummary(CollectionFilter filter) {
     final entries = sortedEntriesByDate.where(filter.test).toList();
-    return FilterSummary(
-      entryCount: entries.length,
-      size: entries.map((v) => v.sizeBytes).sum,
-      recentEntry: entries.firstOrNull,
-    );
+    return FilterSummary(entryCount: entries.length, size: entries.map((v) => v.sizeBytes).sum, recentEntry: entries.firstOrNull);
   }
 
   int count(CollectionFilter filter) {

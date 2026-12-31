@@ -52,6 +52,8 @@ Future<void> setUpAllServices() async {
 
 Future<void> setUpServices() async {
   (getIt<MediaStoreService>() as FakeMediaStoreService).reset();
+  (getIt<MediaFetchService>() as FakeMediaFetchService).resetCounts();
+  (getIt<LocalMediaDb>() as FakeAvesDb).resetCounts();
 
   await settings.reset(includeInternalKeys: true);
   settings.canUseAnalysisService = false;

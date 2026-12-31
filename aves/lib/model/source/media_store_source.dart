@@ -18,12 +18,12 @@ import 'package:aves/theme/durations.dart';
 import 'package:aves/utils/android_file_utils.dart';
 import 'package:aves/utils/debouncer.dart';
 import 'package:aves_model/aves_model.dart';
-import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 
 class MediaStoreSource extends CollectionSource {
   final Debouncer _changeDebouncer = Debouncer(delay: ADurations.mediaContentChangeDebounceDelay);
   final Set<String> _changedUris = {};
+  final Map<String, DateTime> _ignoredChangedUris = {};
   Map<String, int?>? _lastGenerationByVolume;
   SourceScope _loadedScope, _targetScope;
   bool _canAnalyze = true;
@@ -39,23 +39,22 @@ class MediaStoreSource extends CollectionSource {
   SourceScope get targetScope => _targetScope;
 
   @override
-  Future<void> init({
-    required SourceScope scope,
-    AnalysisController? analysisController,
-    bool loadTopEntriesFirst = false,
-  }) async {
+  void ignoreMediaStoreChanges(Set<String> uris) {
+    final expiry = DateTime.now().add(const Duration(seconds: 5));
+    for (final uri in uris) {
+      _ignoredChangedUris[uri] = expiry;
+    }
+  }
+
+  @override
+  Future<void> init({required SourceScope scope, AnalysisController? analysisController, bool loadTopEntriesFirst = false}) async {
     _targetScope = scope;
     await reportService.log('$runtimeType init target scope=$scope');
     _essentialLoader ??= _loadEssentials();
     await _essentialLoader;
     addDirectories(albums: settings.pinnedFilters.whereType<StoredAlbumFilter>().map((v) => v.album).toSet());
     await updateGeneration();
-    unawaited(
-      _loadEntries(
-        analysisController: analysisController,
-        loadTopEntriesFirst: loadTopEntriesFirst,
-      ),
-    );
+    unawaited(_loadEntries(analysisController: analysisController, loadTopEntriesFirst: loadTopEntriesFirst));
   }
 
   Future<void> _loadEssentials() async {
@@ -88,10 +87,7 @@ class MediaStoreSource extends CollectionSource {
     debugPrint('$runtimeType load essentials complete in ${stopwatch.elapsed.inMilliseconds}ms');
   }
 
-  Future<void> _loadEntries({
-    AnalysisController? analysisController,
-    required bool loadTopEntriesFirst,
-  }) async {
+  Future<void> _loadEntries({AnalysisController? analysisController, required bool loadTopEntriesFirst}) async {
     unawaited(reportService.log('$runtimeType load (known) start'));
     final stopwatch = Stopwatch()..start();
     state = SourceState.loading;
@@ -155,15 +151,12 @@ class MediaStoreSource extends CollectionSource {
       // trash
       await loadTrashDetails();
       unawaited(
-        deleteExpiredTrash().then(
-          (deletedUris) {
-            if (deletedUris.isNotEmpty) {
-              debugPrint('evicted ${deletedUris.length} expired items from the trash');
-              removeEntries(deletedUris, includeTrash: true);
-            }
-          },
-          onError: (error) => debugPrint('failed to evict expired trash error=$error'),
-        ),
+        deleteExpiredTrash().then((deletedUris) {
+          if (deletedUris.isNotEmpty) {
+            debugPrint('evicted ${deletedUris.length} expired items from the trash');
+            removeEntries(deletedUris, includeTrash: true);
+          }
+        }, onError: (error) => debugPrint('failed to evict expired trash error=$error')),
       );
     }
     updateDerivedFilters();
@@ -194,23 +187,13 @@ class MediaStoreSource extends CollectionSource {
 
     if (_canAnalyze) {
       // it can discover new entries only if it can analyze them
-      await _loadNewEntries(
-        analysisController: analysisController,
-        directory: scopeDirectory,
-        knownLiveEntries: knownLiveEntries,
-        knownDateByContentId: knownDateByContentId,
-      );
+      await _loadNewEntries(analysisController: analysisController, directory: scopeDirectory, knownLiveEntries: knownLiveEntries, knownDateByContentId: knownDateByContentId);
     } else {
       state = SourceState.ready;
     }
   }
 
-  Future<void> _loadNewEntries({
-    required AnalysisController? analysisController,
-    required String? directory,
-    required Set<AvesEntry> knownLiveEntries,
-    required Map<int?, int?> knownDateByContentId,
-  }) async {
+  Future<void> _loadNewEntries({required AnalysisController? analysisController, required String? directory, required Set<AvesEntry> knownLiveEntries, required Map<int?, int?> knownDateByContentId}) async {
     unawaited(reportService.log('$runtimeType load (new) start'));
     final stopwatch = Stopwatch()..start();
 
@@ -317,6 +300,20 @@ class MediaStoreSource extends CollectionSource {
   Future<Set<String>> refreshUris(Set<String> changedUris, {AnalysisController? analysisController}) async {
     if (!canRefresh || _essentialLoader == null || !isReady) return changedUris;
 
+    if (_ignoredChangedUris.isNotEmpty) {
+      final now = DateTime.now();
+      _ignoredChangedUris.removeWhere((_, expiry) => !expiry.isAfter(now));
+      if (_ignoredChangedUris.isNotEmpty) {
+        final before = changedUris.length;
+        changedUris = changedUris.where((uri) => !_ignoredChangedUris.containsKey(uri)).toSet();
+        final ignoredCount = before - changedUris.length;
+        if (ignoredCount > 0) {
+          unawaited(reportService.log('$runtimeType ignored $ignoredCount self-triggered Media Store changes'));
+        }
+        if (changedUris.isEmpty) return const {};
+      }
+    }
+
     state = SourceState.loading;
 
     final changedUriDetails = changedUris.length < 5 ? ' (${changedUris.join(', ')})' : '';
@@ -343,13 +340,22 @@ class MediaStoreSource extends CollectionSource {
     final tempUris = <String>{};
     final newEntries = <AvesEntry>{}, entriesToRefresh = <AvesEntry>{};
     final existingDirectories = <String>{};
+    final entriesByContentId = <int, AvesEntry>{};
+    final entriesByUri = <String, AvesEntry>{};
+    for (final entry in allEntries) {
+      final contentId = entry.contentId;
+      if (contentId != null) {
+        entriesByContentId[contentId] = entry;
+      }
+      entriesByUri[entry.uri] = entry;
+    }
     for (final kv in changedUriByContentId.entries) {
       final contentId = kv.key;
       final uri = kv.value;
       final sourceEntry = await mediaFetchService.getEntry(uri, null);
       if (sourceEntry != null) {
         var isSourceEntryUsed = false;
-        final existingEntry = allEntries.firstWhereOrNull((entry) => entry.contentId == contentId);
+        final existingEntry = entriesByContentId[contentId];
         // compare paths because some apps move files without updating their `last modified date`
         if (existingEntry == null || (sourceEntry.dateModifiedMillis ?? 0) > (existingEntry.dateModifiedMillis ?? 0) || sourceEntry.path != existingEntry.path) {
           final newPath = sourceEntry.path;
@@ -378,12 +384,7 @@ class MediaStoreSource extends CollectionSource {
       }
     }
 
-    await _refreshVaultEntries(
-      changedUris: changedUris.where(vaults.isVaultEntryUri).toSet(),
-      newEntries: newEntries,
-      entriesToRefresh: entriesToRefresh,
-      existingDirectories: existingDirectories,
-    );
+    await _refreshVaultEntries(changedUris: changedUris.where(vaults.isVaultEntryUri).toSet(), entriesByUri: entriesByUri, newEntries: newEntries, entriesToRefresh: entriesToRefresh, existingDirectories: existingDirectories);
 
     invalidateAlbumFilterSummary(directories: existingDirectories);
 
@@ -460,12 +461,13 @@ class MediaStoreSource extends CollectionSource {
 
   Future<void> _refreshVaultEntries({
     required Set<String> changedUris,
+    required Map<String, AvesEntry> entriesByUri,
     required Set<AvesEntry> newEntries,
     required Set<AvesEntry> entriesToRefresh,
     required Set<String> existingDirectories,
   }) async {
     for (final uri in changedUris) {
-      final existingEntry = allEntries.firstWhereOrNull((entry) => entry.uri == uri);
+      final existingEntry = entriesByUri[uri];
       if (existingEntry != null) {
         entriesToRefresh.add(existingEntry);
         final existingDirectory = existingEntry.directory;
@@ -475,12 +477,7 @@ class MediaStoreSource extends CollectionSource {
       } else {
         final sourceEntry = await mediaFetchService.getEntry(uri, null, allowUnsized: true);
         if (sourceEntry != null) {
-          newEntries.add(
-            sourceEntry.copyWith(
-              id: localMediaDb.nextId,
-              origin: EntryOrigins.vault,
-            ),
-          );
+          newEntries.add(sourceEntry.copyWith(id: localMediaDb.nextId, origin: EntryOrigins.vault));
         }
       }
     }

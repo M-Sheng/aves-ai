@@ -5,9 +5,15 @@ import 'package:test/fake.dart';
 
 class FakeMediaFetchService extends Fake implements MediaFetchService {
   Set<AvesEntry> entries = {};
+  int getEntryCalls = 0;
+
+  void resetCounts() {
+    getEntryCalls = 0;
+  }
 
   @override
   Future<AvesEntry?> getEntry(String uri, String? mimeType, {bool allowUnsized = false}) async {
+    getEntryCalls++;
     return entries.firstWhereOrNull((v) => v.uri == uri);
   }
 }

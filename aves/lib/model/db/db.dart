@@ -35,6 +35,8 @@ abstract class LocalMediaDb {
 
   Future<void> updateEntry(int id, AvesEntry entry);
 
+  Future<void> updateEntries(Set<AvesEntry> entries);
+
   Future<Set<AvesEntry>> searchLiveEntries(String query, {int? limit});
 
   Future<Set<AvesEntry>> searchLiveDuplicates(int origin, Set<AvesEntry>? entries);

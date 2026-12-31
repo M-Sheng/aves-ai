@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:aves/l10n/l10n.dart';
 import 'package:aves/model/covers.dart';
+import 'package:aves/model/db/db.dart';
+import 'package:aves/model/entry/extensions/keys.dart';
 import 'package:aves/model/entry/extensions/favourites.dart';
 import 'package:aves/model/favourites.dart';
 import 'package:aves/model/filters/covered/stored_album.dart';
@@ -20,6 +22,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../common.dart';
+import '../fake/db.dart';
 import '../fake/media_fetch_service.dart';
 import '../fake/media_store_service.dart';
 import '../fake/metadata_fetch_service.dart';
@@ -32,11 +35,7 @@ void main() {
 
   const aTag = 'sometag';
   const australiaLatLng = LatLng(-26, 141);
-  const australiaAddress = AddressDetails(
-    id: 0,
-    countryCode: 'AU',
-    countryName: 'AUS',
-  );
+  const australiaAddress = AddressDetails(id: 0, countryCode: 'AU', countryName: 'AUS');
 
   setUpAll(() async {
     await setUpAllServices();
@@ -87,18 +86,8 @@ void main() {
     settings.hiddenFilters = {StoredAlbumFilter(testAlbum, 'whatever')};
 
     final image1 = FakeMediaStoreService.newImage(testAlbum, 'image1');
-    (mediaStoreService as FakeMediaStoreService).entries = {
-      image1,
-    };
-    (metadataFetchService as FakeMetadataFetchService).setUp(
-      image1,
-      CatalogMetadata(
-        id: image1.id,
-        xmpSubjects: aTag,
-        latitude: australiaLatLng.latitude,
-        longitude: australiaLatLng.longitude,
-      ),
-    );
+    (mediaStoreService as FakeMediaStoreService).entries = {image1};
+    (metadataFetchService as FakeMetadataFetchService).setUp(image1, CatalogMetadata(id: image1.id, xmpSubjects: aTag, latitude: australiaLatLng.latitude, longitude: australiaLatLng.longitude));
 
     final source = await _initSource();
     expect(source.rawAlbums.length, 0);
@@ -110,18 +99,8 @@ void main() {
     settings.hiddenFilters = {TagFilter(aTag)};
 
     final image1 = FakeMediaStoreService.newImage(testAlbum, 'image1');
-    (mediaStoreService as FakeMediaStoreService).entries = {
-      image1,
-    };
-    (metadataFetchService as FakeMetadataFetchService).setUp(
-      image1,
-      CatalogMetadata(
-        id: image1.id,
-        xmpSubjects: aTag,
-        latitude: australiaLatLng.latitude,
-        longitude: australiaLatLng.longitude,
-      ),
-    );
+    (mediaStoreService as FakeMediaStoreService).entries = {image1};
+    (metadataFetchService as FakeMetadataFetchService).setUp(image1, CatalogMetadata(id: image1.id, xmpSubjects: aTag, latitude: australiaLatLng.latitude, longitude: australiaLatLng.longitude));
     expect(image1.tags, <String>{});
 
     final source = await _initSource();
@@ -136,9 +115,7 @@ void main() {
 
   test('add/remove favourite entry', () async {
     final image1 = FakeMediaStoreService.newImage(testAlbum, 'image1');
-    (mediaStoreService as FakeMediaStoreService).entries = {
-      image1,
-    };
+    (mediaStoreService as FakeMediaStoreService).entries = {image1};
 
     await _initSource();
     expect(favourites.count, 0);
@@ -154,9 +131,7 @@ void main() {
 
   test('set/unset entry as album cover', () async {
     final image1 = FakeMediaStoreService.newImage(testAlbum, 'image1');
-    (mediaStoreService as FakeMediaStoreService).entries = {
-      image1,
-    };
+    (mediaStoreService as FakeMediaStoreService).entries = {image1};
 
     final source = await _initSource();
     expect(source.rawAlbums.length, 1);
@@ -178,21 +153,13 @@ void main() {
 
   test('favourites and covers are kept when renaming entries', () async {
     final image1 = FakeMediaStoreService.newImage(testAlbum, 'image1');
-    (mediaStoreService as FakeMediaStoreService).entries = {
-      image1,
-    };
+    (mediaStoreService as FakeMediaStoreService).entries = {image1};
 
     final source = await _initSource();
     await image1.toggleFavourite();
     final albumFilter = StoredAlbumFilter(testAlbum, 'whatever');
     await covers.set(filter: albumFilter, entryId: image1.id, packageName: null, color: null);
-    await source.updateAfterRename(
-      todoEntries: {image1},
-      movedOps: {
-        FakeMediaStoreService.moveOpEventForRename(image1, 'image1b.jpg'),
-      },
-      persist: true,
-    );
+    await source.updateAfterRename(todoEntries: {image1}, movedOps: {FakeMediaStoreService.moveOpEventForRename(image1, 'image1b.jpg')}, persist: true);
 
     expect(favourites.count, 1);
     expect(image1.isFavourite, true);
@@ -202,9 +169,7 @@ void main() {
 
   test('favourites and covers are cleared when removing entries', () async {
     final image1 = FakeMediaStoreService.newImage(testAlbum, 'image1');
-    (mediaStoreService as FakeMediaStoreService).entries = {
-      image1,
-    };
+    (mediaStoreService as FakeMediaStoreService).entries = {image1};
 
     final source = await _initSource();
     await image1.toggleFavourite();
@@ -220,9 +185,7 @@ void main() {
 
   test('albums are updated when moving entries', () async {
     final image1 = FakeMediaStoreService.newImage(sourceAlbum, 'image1');
-    (mediaStoreService as FakeMediaStoreService).entries = {
-      image1,
-    };
+    (mediaStoreService as FakeMediaStoreService).entries = {image1};
 
     final source = await _initSource();
     expect(source.rawAlbums.contains(sourceAlbum), true);
@@ -233,14 +196,7 @@ void main() {
     expect(sourceAlbumFilter.test(image1), true);
     expect(destinationAlbumFilter.test(image1), false);
 
-    await source.updateAfterMove(
-      todoEntries: {image1},
-      moveType: MoveType.move,
-      destinationAlbums: {destinationAlbum},
-      movedOps: {
-        FakeMediaStoreService.moveOpEventForMove(image1, sourceAlbum, destinationAlbum),
-      },
-    );
+    await source.updateAfterMove(todoEntries: {image1}, moveType: MoveType.move, destinationAlbums: {destinationAlbum}, movedOps: {FakeMediaStoreService.moveOpEventForMove(image1, sourceAlbum, destinationAlbum)});
 
     expect(source.rawAlbums.contains(sourceAlbum), false);
     expect(source.rawAlbums.contains(destinationAlbum), true);
@@ -248,23 +204,50 @@ void main() {
     expect(destinationAlbumFilter.test(image1), true);
   });
 
+  test('moving hundreds of entries persists them in a single database batch', () async {
+    final entries = List.generate(350, (i) => FakeMediaStoreService.newImage(sourceAlbum, 'image$i')).toSet();
+    (mediaStoreService as FakeMediaStoreService).entries = entries;
+
+    final source = await _initSource();
+    final db = getIt<LocalMediaDb>() as FakeAvesDb;
+    final writesBeforeMove = db.singleEntryWriteCalls;
+    final movedOps = entries.map((entry) => FakeMediaStoreService.moveOpEventForMove(entry, sourceAlbum, destinationAlbum)).toSet();
+
+    await source.updateAfterMove(todoEntries: entries, moveType: MoveType.move, destinationAlbums: {destinationAlbum}, movedOps: movedOps);
+
+    expect(db.singleEntryWriteCalls - writesBeforeMove, 0);
+    expect(db.batchEntryWriteCalls, 1);
+    expect(entries.every((entry) => entry.directory == destinationAlbum), true);
+    expect(source.rawAlbums.contains(destinationAlbum), true);
+  });
+
+  test('self-triggered Media Store change flood does not re-fetch moved entries', () async {
+    final entries = List.generate(320, (i) => FakeMediaStoreService.newImage(sourceAlbum, 'image$i')).toSet();
+    (mediaStoreService as FakeMediaStoreService).entries = entries;
+
+    final source = await _initSource();
+    final movedOps = entries.map((entry) => FakeMediaStoreService.moveOpEventForMove(entry, sourceAlbum, destinationAlbum)).toSet();
+    await source.updateAfterMove(todoEntries: entries, moveType: MoveType.move, destinationAlbums: {destinationAlbum}, movedOps: movedOps);
+
+    for (final op in movedOps) {
+      source.onStoreChanged(op.uri);
+      final newUri = op.newFields[EntryFields.uri] as String?;
+      if (newUri != null) source.onStoreChanged(newUri);
+    }
+    await Future.delayed(const Duration(milliseconds: 1200));
+
+    final fetchService = mediaFetchService as FakeMediaFetchService;
+    expect(fetchService.getEntryCalls, 0);
+  });
+
   test('favourites are kept when moving entries', () async {
     final image1 = FakeMediaStoreService.newImage(sourceAlbum, 'image1');
-    (mediaStoreService as FakeMediaStoreService).entries = {
-      image1,
-    };
+    (mediaStoreService as FakeMediaStoreService).entries = {image1};
 
     final source = await _initSource();
     await image1.toggleFavourite();
 
-    await source.updateAfterMove(
-      todoEntries: {image1},
-      moveType: MoveType.move,
-      destinationAlbums: {destinationAlbum},
-      movedOps: {
-        FakeMediaStoreService.moveOpEventForMove(image1, sourceAlbum, destinationAlbum),
-      },
-    );
+    await source.updateAfterMove(todoEntries: {image1}, moveType: MoveType.move, destinationAlbums: {destinationAlbum}, movedOps: {FakeMediaStoreService.moveOpEventForMove(image1, sourceAlbum, destinationAlbum)});
 
     expect(favourites.count, 1);
     expect(image1.isFavourite, true);
@@ -272,24 +255,14 @@ void main() {
 
   test('album cover is reset when moving cover entry', () async {
     final image1 = FakeMediaStoreService.newImage(sourceAlbum, 'image1');
-    (mediaStoreService as FakeMediaStoreService).entries = {
-      image1,
-      FakeMediaStoreService.newImage(sourceAlbum, 'image2'),
-    };
+    (mediaStoreService as FakeMediaStoreService).entries = {image1, FakeMediaStoreService.newImage(sourceAlbum, 'image2')};
 
     final source = await _initSource();
     expect(source.rawAlbums.length, 1);
     final sourceAlbumFilter = StoredAlbumFilter(sourceAlbum, 'whatever');
     await covers.set(filter: sourceAlbumFilter, entryId: image1.id, packageName: null, color: null);
 
-    await source.updateAfterMove(
-      todoEntries: {image1},
-      moveType: MoveType.move,
-      destinationAlbums: {destinationAlbum},
-      movedOps: {
-        FakeMediaStoreService.moveOpEventForMove(image1, sourceAlbum, destinationAlbum),
-      },
-    );
+    await source.updateAfterMove(todoEntries: {image1}, moveType: MoveType.move, destinationAlbums: {destinationAlbum}, movedOps: {FakeMediaStoreService.moveOpEventForMove(image1, sourceAlbum, destinationAlbum)});
 
     expect(source.rawAlbums.length, 2);
     expect(covers.count, 0);
@@ -298,22 +271,13 @@ void main() {
 
   test('favourites and covers are kept when renaming albums', () async {
     final image1 = FakeMediaStoreService.newImage(sourceAlbum, 'image1');
-    (mediaStoreService as FakeMediaStoreService).entries = {
-      image1,
-    };
+    (mediaStoreService as FakeMediaStoreService).entries = {image1};
 
     final source = await _initSource();
     await image1.toggleFavourite();
     var albumFilter = StoredAlbumFilter(sourceAlbum, 'whatever');
     await covers.set(filter: albumFilter, entryId: image1.id, packageName: null, color: null);
-    await source.renameStoredAlbum(
-      sourceAlbum,
-      destinationAlbum,
-      {image1},
-      {
-        FakeMediaStoreService.moveOpEventForMove(image1, sourceAlbum, destinationAlbum),
-      },
-    );
+    await source.renameStoredAlbum(sourceAlbum, destinationAlbum, {image1}, {FakeMediaStoreService.moveOpEventForMove(image1, sourceAlbum, destinationAlbum)});
     albumFilter = StoredAlbumFilter(destinationAlbum, 'whatever');
 
     expect(favourites.count, 1);
@@ -370,9 +334,7 @@ void main() {
 
   test('groups are cleared when removing entries', () async {
     final image1 = FakeMediaStoreService.newImage(testAlbum, 'image1');
-    (mediaStoreService as FakeMediaStoreService).entries = {
-      image1,
-    };
+    (mediaStoreService as FakeMediaStoreService).entries = {image1};
 
     final albumFilter = StoredAlbumFilter(image1.directory!, 'whatever');
 

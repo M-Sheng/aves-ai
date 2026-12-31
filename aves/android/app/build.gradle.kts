@@ -142,7 +142,10 @@ android {
             if (signingConfigs.names.contains("release")) {
                 signingConfig = signingConfigs.getByName("release")
             } else {
-                println("Skip release signing as it is not configured")
+                // Local builds keep using the existing debug certificate so the
+                // `.debug` fork package can be upgraded in place. CI releases
+                // still take the `release` signing config above when provided.
+                signingConfig = signingConfigs.getByName("debug")
             }
             isMinifyEnabled = true
             isShrinkResources = true
@@ -193,6 +196,12 @@ android {
 }
 
 androidComponents {
+    onVariants(selector().withFlavor("store", "libre").withBuildType("release")) { variant ->
+        // The stable fork has always shipped as `com.albumcat.photolab.debug`.
+        // Keep that id for AOT release builds so upgrading preserves the local
+        // database, settings and AI tags.
+        variant.applicationId.set("com.albumcat.photolab.debug")
+    }
     onVariants(selector().withFlavor("store", "izzy")) { variant ->
         // uncompressed native libraries are recommended:
         // https://developer.android.com/build/releases/agp-4-2-0-release-notes#compress-native-libs-dsl
