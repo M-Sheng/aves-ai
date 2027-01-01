@@ -99,8 +99,10 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
     final updatedAt = (status['updatedAt'] as num?)?.toInt() ?? 0;
     if (updatedAt > 0 &&
         DateTime.now().millisecondsSinceEpoch - updatedAt > 2 * 60 * 1000) {
-      return;
+      final checked = await AiTaggingBackground.readJobStatus(jobId);
+      if (checked?['state'] != 'starting' && checked?['state'] != 'running') return;
     }
+    if (!mounted || _running) return;
     _backgroundJobId = jobId;
     setState(() {
       _running = true;
@@ -109,13 +111,16 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
       _total = (status['total'] as num?)?.toInt() ?? _images.length;
       _jobMessage = '${status['message'] ?? ''}';
     });
-    final finalStatus = await _waitForBackgroundJob(jobId);
-    await _finishBackgroundJob(finalStatus);
-    if (mounted) {
-      setState(() {
-        _running = false;
-        _backgroundJobId = null;
-      });
+    try {
+      final finalStatus = await _waitForBackgroundJob(jobId);
+      await _finishBackgroundJob(finalStatus);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _running = false;
+          _backgroundJobId = null;
+        });
+      }
     }
   }
 
@@ -260,11 +265,20 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
   }
 
   Future<Map<String, dynamic>> _waitForBackgroundJob(String jobId) async {
-    final startedWaiting = DateTime.now();
+    var lastSeen = DateTime.now();
     while (mounted) {
-      final status = await AiTaggingBackground.readStatus();
+      final timeout = _stopRequested
+          ? const Duration(seconds: 4)
+          : const Duration(seconds: 30);
+      final checkMissing = DateTime.now().difference(lastSeen) >= timeout;
+      final status = await AiTaggingBackground.readJobStatus(
+        jobId,
+        stopping: _stopRequested,
+        checkMissing: checkMissing,
+      );
       if (!mounted) break;
-      if (status != null && '${status['jobId'] ?? ''}' == jobId) {
+      if (status != null) {
+        lastSeen = DateTime.now();
         final state = '${status['state'] ?? ''}';
         final done = (status['done'] as num?)?.toInt() ?? _done;
         final total = (status['total'] as num?)?.toInt() ?? _total;
@@ -279,16 +293,18 @@ class _AiTaggingPageState extends State<AiTaggingPage> {
         if (state == 'completed' || state == 'cancelled' || state == 'failed') {
           return status;
         }
-      } else if (DateTime.now().difference(startedWaiting) >
-          (_stopRequested
-              ? const Duration(seconds: 4)
-              : const Duration(seconds: 30))) {
+      } else if (checkMissing) {
         return {
-          'state': _stopRequested ? 'cancelled' : 'failed',
-          'message': _stopRequested ? '已停止。' : '系统后台任务未返回状态；请关闭电池优化后再试。',
+          'state': 'failed',
+          'message': '无法确认后台状态，请检查系统通知，任务可能仍在运行。',
         };
       }
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final updated = (status?['updatedAt'] as num?)?.toInt();
+      final stale = updated != null &&
+          DateTime.now().millisecondsSinceEpoch - updated >= 15000;
+      await Future<void>.delayed(stale
+          ? const Duration(seconds: 3)
+          : const Duration(milliseconds: 400));
     }
     return const {'state': 'detached', 'message': '页面已关闭，后台任务仍在继续。'};
   }

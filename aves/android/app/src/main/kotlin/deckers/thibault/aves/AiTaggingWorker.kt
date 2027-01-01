@@ -73,6 +73,7 @@ class AiTaggingWorker(
         fun start(context: Context, jobPath: String, statusPath: String, jobId: String) {
             pendingCancel.set(false)
             val request = OneTimeWorkRequestBuilder<AiTaggingWorker>()
+                .addTag("ai-job:$jobId")
                 .setInputData(
                     workDataOf(
                         KEY_JOB_PATH to jobPath,
@@ -86,6 +87,22 @@ class AiTaggingWorker(
                 ExistingWorkPolicy.REPLACE,
                 request,
             )
+        }
+
+        // A replacement job uses the same unique work name but a different tag.
+        fun queryState(context: Context, jobId: String, result: MethodChannel.Result) {
+            try {
+                val query = WorkManager.getInstance(context).getWorkInfosByTag("ai-job:$jobId")
+                query.addListener({
+                    try {
+                        result.success(query.get().firstOrNull()?.state?.name ?: "MISSING")
+                    } catch (e: Exception) {
+                        result.error("work-query", e.message, null)
+                    }
+                }, androidx.core.content.ContextCompat.getMainExecutor(context))
+            } catch (e: Exception) {
+                result.error("work-query", e.message, null)
+            }
         }
 
         fun cancel(context: Context) {

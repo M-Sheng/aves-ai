@@ -194,6 +194,14 @@ class Wd14TaggerHandler(private val context: Context) : MethodChannel.MethodCall
                     }
                 }
             }
+            "backgroundTaggingState" -> {
+                val jobId = call.argument<String>("jobId")
+                if (jobId.isNullOrBlank()) {
+                    result.error("work-query", "Missing jobId", null)
+                } else {
+                    AiTaggingWorker.queryState(context, jobId, result)
+                }
+            }
             "cancelBackgroundTagging" -> {
                 try {
                     AiTaggingWorker.cancel(context)
