@@ -463,4 +463,55 @@ void main() {
     expect(startButton.onPressed, isNotNull);
     expect(OnDeviceWd14Tagger.isLoaded, isFalse);
   });
+
+  testWidgets('restoring an orphaned job unlocks Start', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('aves-recovery-');
+    final file = File('${dir.path}/ai_tagging_status.json');
+    file.writeAsStringSync(jsonEncode({
+      'jobId': 'orphan',
+      'state': 'running',
+      'updatedAt': DateTime.now().millisecondsSinceEpoch - 30000,
+      'done': 0,
+      'total': 1,
+    }));
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var queried = false;
+    messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, (call) async {
+      switch (call.method) {
+        case 'dir':
+          return dir.path;
+        case 'status':
+          return {'installed': true, 'loaded': false, 'dir': dir.path};
+        case 'backgroundTaggingState':
+          queried = call.arguments['jobId'] == 'orphan';
+          return 'MISSING';
+        default:
+          return {'ok': true};
+      }
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(OnDeviceWd14Tagger.channel, null);
+      file.deleteSync();
+      dir.deleteSync();
+    });
+    settings.aiTaggingUseOnDevice = true;
+    await tester.pumpWidget(
+      ChangeNotifierProvider<Settings>.value(
+        value: settings,
+        child: MaterialApp(home: AiTaggingPage(entries: [entry(1)])),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(queried, isTrue);
+    await tester.scrollUntilVisible(
+      find.text('开始本地打标签'),
+      500,
+      scrollable: find.byType(Scrollable).first,
+    );
+    final button = tester.widget<OutlinedButton>(
+      find.widgetWithText(OutlinedButton, '开始本地打标签'),
+    );
+    expect(button.onPressed, isNotNull);
+  });
 }

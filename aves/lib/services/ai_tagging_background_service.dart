@@ -27,7 +27,7 @@ class AiTaggingBackground {
   static const _jobFileName = 'ai_tagging_job.json';
   static const _statusFileName = 'ai_tagging_status.json';
 
-  static bool _libraryDirty = false;
+  static String? _pendingJobId;
   static Timer? _finishPoll;
 
   /// Stores the Dart callback handle used by [AiTaggingWorker].
@@ -109,7 +109,7 @@ class AiTaggingBackground {
     if (result?['ok'] != true) {
       throw AiTaggingException('${result?['error'] ?? '启动系统后台任务失败'}');
     }
-    _libraryDirty = true;
+    _pendingJobId = jobId;
     _ensureFinishPolling();
     return jobId;
   }
@@ -137,12 +137,59 @@ class AiTaggingBackground {
     }
   }
 
+  // A native crash can leave a valid but permanently stale JSON snapshot.
+  // Never infer failure from age alone: queued work and slow batches are valid.
+  static Future<Map<String, dynamic>?> readJobStatus(
+    String jobId, {
+    bool stopping = false,
+    bool checkMissing = false,
+  }) async {
+    final snapshot = await readStatus();
+    final current = snapshot?['jobId'] == jobId ? snapshot : null;
+    if (current == null && !checkMissing) return null;
+    if (current != null) {
+      if (const {'completed', 'cancelled', 'failed'}.contains(current['state'])) {
+        return current;
+      }
+      final updated = (current['updatedAt'] as num?)?.toInt() ?? 0;
+      final age = DateTime.now().millisecondsSinceEpoch - updated;
+      if (age >= 0 && age < (stopping ? 4000 : 15000)) return current;
+    }
+
+    String? state;
+    try {
+      state = await OnDeviceWd14Tagger.channel
+          .invokeMethod<String>('backgroundTaggingState', {'jobId': jobId})
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // A channel failure is not evidence that the worker stopped.
+    }
+    if (state == 'RUNNING' || state == 'ENQUEUED' || state == 'BLOCKED') {
+      return current ?? {'jobId': jobId, 'state': 'starting', 'message': '等待系统调度…'};
+    }
+    if (state == null) return null;
+
+    // The worker may have written its final counts during the platform call.
+    final latest = await readStatus();
+    if (latest?['jobId'] == jobId &&
+        const {'completed', 'cancelled', 'failed'}.contains(latest?['state'])) {
+      return latest;
+    }
+    final (terminal, message) = switch (state) {
+      'SUCCEEDED' => ('completed', '后台任务已结束，已刷新标签。'),
+      'CANCELLED' => ('cancelled', '后台任务已取消。'),
+      'MISSING' when stopping => ('cancelled', '后台任务已停止。'),
+      _ => ('failed', '后台任务已中断，请重新开始。'),
+    };
+    return {...?current, 'jobId': jobId, 'state': terminal, 'message': message};
+  }
+
   /// Reloads the stores held by the foreground engine after the worker writes
   /// tags directly to app-private SQLite.
   static Future<void> reloadLibraryCaches() async {
     _finishPoll?.cancel();
     _finishPoll = null;
-    _libraryDirty = false;
+    _pendingJobId = null;
     await appTags.reload();
     await appVectors.reload();
   }
@@ -157,12 +204,14 @@ class AiTaggingBackground {
   /// Used when returning to the app after leaving the AI tagging page open in
   /// the background or allowing Android to recreate its Activity.
   static Future<void> refreshLibraryIfFinished() async {
-    if (!_libraryDirty) {
+    final jobId = _pendingJobId;
+    if (jobId == null) {
       _finishPoll?.cancel();
       _finishPoll = null;
       return;
     }
-    final status = await readStatus();
+    final status = await readJobStatus(jobId, checkMissing: true);
+    if (_pendingJobId != jobId) return;
     final state = '${status?['state'] ?? ''}';
     if (state == 'completed' || state == 'cancelled' || state == 'failed') {
       await reloadLibraryCaches();

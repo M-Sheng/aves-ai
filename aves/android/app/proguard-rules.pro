@@ -10,3 +10,7 @@
 # referenced from: com.google.crypto.tink
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
+
+# ONNX Runtime JNI resolves tensor classes and constructors by name.
+# https://onnxruntime.ai/docs/build/android.html
+-keep class ai.onnxruntime.** { *; }
